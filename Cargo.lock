@@ -754,6 +754,7 @@ dependencies = [
 name = "dmi"
 version = "1.0.2"
 dependencies = [
+ "base64",
  "defines",
  "png",
 ]

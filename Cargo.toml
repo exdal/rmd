@@ -25,6 +25,7 @@ sema = { path = "rmd/sema" }
 ui = { path = "rmd/ui" }
 vm = { path = "rmd/vm" }
 
+base64 = "0.23"
 bitflags = "2"
 dear-imgui-rs = { version = "=0.17.0", features = ["multi-viewport"] }
 dear-imgui-winit = { version = "=0.17.0", features = ["multi-viewport"] }

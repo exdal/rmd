@@ -7,7 +7,7 @@ use base::{
 use std::{path::PathBuf, sync::Arc};
 
 use dmi::{
-    IconInfo,
+    IconInfo, IconSource,
     metadata::{Dir, IconState, Metadata},
 };
 use objtree::{Builtins, ObjectTree};
@@ -186,7 +186,7 @@ fn four_direction_session(paths: &[&str]) -> Session {
         .insert_info(
             "four.dmi",
             &IconInfo {
-                path: PathBuf::new(),
+                source: IconSource::Path(PathBuf::new()),
                 metadata: Metadata {
                     width: 32,
                     height: 32,

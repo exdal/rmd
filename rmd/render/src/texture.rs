@@ -1,9 +1,9 @@
 use std::{
     collections::{BTreeSet, HashMap},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
-use dmi::{IconFile, IconInfo, metadata::Metadata};
+use dmi::{IconFile, IconInfo, IconSource, metadata::Metadata};
 
 use crate::SpriteTexture;
 
@@ -52,15 +52,15 @@ impl std::error::Error for TextureError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextureData {
-    path: PathBuf,
+    source: IconSource,
     width: u32,
     height: u32,
     builtin_pixels: Option<&'static [u8]>,
 }
 
 impl TextureData {
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn source(&self) -> &IconSource {
+        &self.source
     }
 
     pub fn width(&self) -> u32 {
@@ -138,7 +138,7 @@ impl TextureCatalog {
             height: MISSING_ICON_SIZE,
         };
         self.textures.push(TextureData {
-            path: PathBuf::from("<missing icon>"),
+            source: IconSource::Path(PathBuf::from("<missing icon>")),
             width: MISSING_ICON_SIZE,
             height: MISSING_ICON_SIZE,
             builtin_pixels: Some(&MISSING_ICON_PIXELS),
@@ -172,7 +172,7 @@ impl TextureCatalog {
 
     pub fn insert(&mut self, icon: &str, file: &IconFile) -> Result<(), TextureError> {
         let info = IconInfo {
-            path: file.path.clone(),
+            source: file.source.clone(),
             metadata: file.metadata.clone(),
             sheet_width: file.sheet_width,
             sheet_height: file.sheet_height,
@@ -199,7 +199,7 @@ impl TextureCatalog {
         }
 
         let info = IconInfo {
-            path: file.path.clone(),
+            source: file.source.clone(),
             metadata: file.metadata.clone(),
             sheet_width: file.sheet_width,
             sheet_height: file.sheet_height,
@@ -262,7 +262,7 @@ impl TextureCatalog {
 
         if mapped > 0 {
             self.textures.push(TextureData {
-                path: info.path.clone(),
+                source: info.source.clone(),
                 width: info.sheet_width,
                 height: info.sheet_height,
                 builtin_pixels: None,
@@ -286,7 +286,7 @@ mod tests {
     use std::{collections::BTreeSet, path::PathBuf};
 
     use dmi::{
-        IconFile,
+        IconFile, IconSource,
         metadata::{IconState, Metadata},
     };
 
@@ -303,7 +303,7 @@ mod tests {
         }
 
         IconFile {
-            path: PathBuf::from("test.dmi"),
+            source: IconSource::Path(PathBuf::from("test.dmi")),
             metadata: Metadata {
                 version: String::from("4.0"),
                 width,
@@ -369,7 +369,7 @@ mod tests {
         catalog.insert("test.dmi", &sheet(2, 2, 2)).expect("insert");
 
         let texture = catalog.textures().first().expect("sheet texture");
-        assert_eq!(texture.path(), PathBuf::from("test.dmi"));
+        assert_eq!(texture.source(), &IconSource::Path(PathBuf::from("test.dmi")));
         assert_eq!((texture.width(), texture.height()), (4, 2));
         assert_eq!(catalog.texture(0), Some(texture));
         assert_eq!(catalog.texture(1), None);

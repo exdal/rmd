@@ -12,7 +12,7 @@ use std::{
 };
 
 use dmi::{
-    IconFile,
+    IconFile, IconSource,
     metadata::{Dir, IconState, Metadata},
 };
 use dmm::{Map, Size};
@@ -210,7 +210,7 @@ fn icon_file(states: &[&str]) -> IconFile {
     let cells = states.len() as u32;
 
     IconFile {
-        path: PathBuf::from(ICON),
+        source: IconSource::Path(PathBuf::from(ICON)),
         metadata: metadata(states),
         sheet_width: 32 * cells,
         sheet_height: 32,
@@ -1241,7 +1241,7 @@ fn sprite_textures_use_the_resolved_direction_and_first_frame() {
         }],
     };
     let file = IconFile {
-        path: PathBuf::from(ICON),
+        source: IconSource::Path(PathBuf::from(ICON)),
         metadata: metadata.clone(),
         sheet_width: 32 * 8,
         sheet_height: 32,

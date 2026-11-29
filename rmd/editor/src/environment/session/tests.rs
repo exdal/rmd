@@ -10,7 +10,7 @@ use std::{
 };
 
 use dmi::{
-    IconFile, IconInfo,
+    IconFile, IconInfo, IconSource,
     metadata::{IconState, Metadata},
 };
 use dmm::{Map, MapFormat, Size, writer::MapWriter};
@@ -273,7 +273,7 @@ fn icon_session(path: &str, states: &[(&str, bool)]) -> Session {
         .insert_info(
             "sign.dmi",
             &IconInfo {
-                path: PathBuf::new(),
+                source: IconSource::Path(PathBuf::new()),
                 metadata: Metadata {
                     width: 32,
                     height: 32,

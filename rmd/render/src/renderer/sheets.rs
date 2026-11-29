@@ -91,7 +91,7 @@ pub(super) fn note_sheets(requested: &mut Vec<u32>, sprites: &[SpriteInstance]) 
 fn read_sheet(data: &TextureData, dimension_limit: u32) -> Result<Option<IconFile>, GpuError> {
     if data.width() > dimension_limit || data.height() > dimension_limit {
         return Err(GpuError::TextureSheetTooLarge {
-            path: data.path().display().to_string(),
+            path: data.source().to_string(),
             width: data.width(),
             height: data.height(),
             limit: dimension_limit,
@@ -102,14 +102,13 @@ fn read_sheet(data: &TextureData, dimension_limit: u32) -> Result<Option<IconFil
         return Ok(None);
     }
 
-    let path = data.path();
-    let file = IconFile::load(path).map_err(|error| GpuError::TextureLoad {
-        path: path.display().to_string(),
+    let file = IconFile::load_source(data.source().clone()).map_err(|error| GpuError::TextureLoad {
+        path: data.source().to_string(),
         message: error.to_string(),
     })?;
     if file.sheet_width != data.width() || file.sheet_height != data.height() {
         return Err(GpuError::TextureSourceChanged {
-            path: path.display().to_string(),
+            path: data.source().to_string(),
             expected_width: data.width(),
             expected_height: data.height(),
             actual_width: file.sheet_width,
@@ -369,7 +368,10 @@ impl Renderer {
 mod tests {
     use std::path::PathBuf;
 
-    use dmi::metadata::{IconState, Metadata};
+    use dmi::{
+        IconSource,
+        metadata::{IconState, Metadata},
+    };
 
     use super::*;
     use crate::texture::TextureCatalog;
@@ -377,7 +379,7 @@ mod tests {
     fn sheet_catalog() -> TextureCatalog {
         let mut catalog = TextureCatalog::new();
         let file = IconFile {
-            path: PathBuf::from("test.dmi"),
+            source: IconSource::Path(PathBuf::from("test.dmi")),
             metadata: Metadata {
                 version: String::from("4.0"),
                 width: 32,

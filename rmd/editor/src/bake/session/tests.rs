@@ -1134,7 +1134,7 @@ fn tramstation_waste_release_draws_its_prepared_valve_direction() -> Result<(), 
     assert_eq!(underlays, ["intact_1_3", "intact_2_3"]);
 
     let icon = appearance.icon.as_deref().unwrap();
-    let file = dmi::IconFile::load(&environment.icon_info[icon].path).expect("valve DMI");
+    let file = dmi::IconFile::load_source(environment.icon_info[icon].source.clone()).expect("valve DMI");
     let state = file.metadata.find("dvalve_off-1").unwrap();
     let (x, y, width, height) = file
         .metadata

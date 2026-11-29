@@ -948,7 +948,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use dmi::{
-        IconFile,
+        IconFile, IconSource,
         metadata::{IconState, Metadata},
     };
 
@@ -1037,7 +1037,7 @@ mod tests {
             ],
         };
         let icon = IconFile {
-            path: PathBuf::from("icons/obj/chairs.dmi"),
+            source: IconSource::Path(PathBuf::from("icons/obj/chairs.dmi")),
             metadata,
             sheet_width: 96,
             sheet_height: 96,
@@ -1059,7 +1059,7 @@ mod tests {
     #[test]
     fn icon_dump_warns_when_the_sheet_is_too_small() {
         let icon = IconFile {
-            path: PathBuf::from("icons/obj/chairs.dmi"),
+            source: IconSource::Path(PathBuf::from("icons/obj/chairs.dmi")),
             metadata: Metadata {
                 version: String::from("4.0"),
                 width: 32,
