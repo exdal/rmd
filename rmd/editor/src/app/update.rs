@@ -347,14 +347,10 @@ fn is_newer(tag: &str, current: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        io::Cursor,
-        sync::atomic::{AtomicU64, Ordering},
-    };
+    use std::{fs, io::Cursor, sync::atomic::AtomicU64};
 
     #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
+    use std::{os::unix::fs::PermissionsExt, sync::atomic::Ordering};
 
     use ring::digest::{SHA256, digest};
 
