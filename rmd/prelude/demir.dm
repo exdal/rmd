@@ -267,3 +267,24 @@
 // load_ext() are a runtime error otherwise, so check this before calling them.
 /proc/demir_trusted()
 	set __demir_intrin = "DemirTrusted"
+
+// Embedded icons
+
+// Return an icon resource made from `base64_data`, the base64 text of a .dmi file, for icons that
+// live in the profile instead of the codebase. Whitespace in the text is ignored. The compiler
+// replaces each call with the resource and the editor loads the icon once, at codebase load, so
+// the argument must be a text literal or a #define of one. Any other argument is a runtime error.
+// A PNG without DMI metadata fails to load and shows the missing icon. The resource works like
+// any 'file.dmi', and identical texts share one icon. Build an image from it once and reuse it:
+//
+//   /datum/demir/example
+//     var/image/marker
+//
+//     New()
+//       ..()
+//       marker = image(demir_embed_icon(MARKER_DMI), "marker")
+//
+//     bake(atom/target)
+//       target.overlays += marker
+/proc/demir_embed_icon(base64_data)
+	set __demir_intrin = "DemirEmbedIcon"

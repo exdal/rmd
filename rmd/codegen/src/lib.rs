@@ -2248,6 +2248,7 @@ mod tests {
             static_count: 0,
             index: ir::ProcIndex::default(),
             node_lines: Default::default(),
+            embedded_icons: Default::default(),
         };
         let module = generate(&module).expect("generate");
         let output = disasm::dump(&module).expect("disassemble");

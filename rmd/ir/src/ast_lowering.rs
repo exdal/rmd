@@ -3,9 +3,10 @@ use base::{
     path::{PathFlags, TreePath},
     types::{Identifier, InputType, ListEntry, ProcKind, Value, VarModifiers, VarSpec},
 };
+use std::hash::BuildHasher;
 
 use ast::{AST, AccessKind, ContextMacro, Expression, ExpressionId, ForLoop, Literal, Statement, constant::fold};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::*;
 
@@ -190,19 +191,20 @@ impl<'a> IrModuleBuilder<'a> {
 
     pub fn finish_with_optimizations(mut self, enabled: bool) -> (Module, opt::OptimizationTimings) {
         self.link_global_function_calls();
+        self.tag_embedded_icons();
         // nodes the optimizer adds have no source
         let end = IrNodeId(self.module.nodes.len() as u32);
         self.module.node_lines.push(end, None);
         // raw lowering can leave instructions after a terminating operation
-        crate::opt::canonicalize_terminators(&mut self.module);
+        opt::canonicalize_terminators(&mut self.module);
         // blocks made unreachable by terminator canonicalization can still refer to instructions
         // that were removed above
         // this is required IR cleanup, not an optional optimization
-        crate::opt::eliminate_unreachable_blocks(&mut self.module);
-        let timings = crate::opt::run_optimizations(&mut self.module, enabled);
+        opt::eliminate_unreachable_blocks(&mut self.module);
+        let timings = opt::run_optimizations(&mut self.module, enabled);
 
         #[cfg(debug_assertions)]
-        if let Err(error) = crate::verify(&self.module) {
+        if let Err(error) = verify(&self.module) {
             panic!("lowering produced invalid IR: {error}");
         }
 
@@ -2226,6 +2228,69 @@ impl<'a> IrModuleBuilder<'a> {
             },
         }
     }
+
+    fn tag_embedded_icons(&mut self) {
+        let embed_icon_calls = self
+            .module
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(id, node)| {
+                let IrNode::FunctionCall { function, args } = node else {
+                    return None;
+                };
+
+                let Some(IrNode::Function(proc)) = self.module.node(*function) else {
+                    return None;
+                };
+
+                if self.module.proc(*proc)?.intrinsic != Some(Intrinsic::DemirEmbedIcon) {
+                    return None;
+                }
+
+                let base64_data = args.first()?.value?;
+                let Some(IrNode::Constant(base64)) = self.module.node(base64_data) else {
+                    return None;
+                };
+
+                let Value::Text(data) = &**base64 else {
+                    return None;
+                };
+
+                Some((IrNodeId(id as u32), data.clone()))
+            })
+            .collect::<Vec<_>>();
+
+        let replacements = embed_icon_calls
+            .into_iter()
+            .map(|(call, data)| {
+                let name = embedded_icon_name(&data);
+                let constant = self.intern_constant(Value::Resource(name.clone()));
+                self.module.embedded_icons.insert(name, data);
+
+                (call, constant)
+            })
+            .collect::<FxHashMap<_, _>>();
+
+        if replacements.is_empty() {
+            return;
+        }
+
+        opt::replace_all_uses(&mut self.module, &replacements);
+        for node in &mut self.module.nodes {
+            if let IrNode::Label(instructions) = node {
+                instructions.retain(|instruction| !replacements.contains_key(instruction));
+            }
+        }
+
+        for call in replacements.keys() {
+            self.module.nodes[call.0 as usize] = IrNode::Noop;
+        }
+    }
+}
+
+fn embedded_icon_name(data: &str) -> String {
+    format!("demir-embed/{:016x}.dmi", FxBuildHasher.hash_one(data))
 }
 
 #[derive(Clone, Copy)]
@@ -2627,7 +2692,7 @@ mod tests {
         for source in SHAPES {
             let module = lower(source);
 
-            crate::verify(&module).unwrap_or_else(|error| panic!("invalid IR for `{source}`: {error}"));
+            verify(&module).unwrap_or_else(|error| panic!("invalid IR for `{source}`: {error}"));
         }
     }
 
@@ -2636,7 +2701,7 @@ mod tests {
         for source in SHAPES {
             let (module, _) = lower_with_optimizations(source, false);
 
-            crate::verify(&module).unwrap_or_else(|error| panic!("invalid phi-only IR for `{source}`: {error}"));
+            verify(&module).unwrap_or_else(|error| panic!("invalid phi-only IR for `{source}`: {error}"));
         }
     }
 
@@ -2669,7 +2734,7 @@ mod tests {
                     if matches!(module.node(*value), Some(IrNode::Constant(value)) if matches!(**value, Value::Num(3.0)))
             )
         }));
-        crate::verify(&module).expect("canonicalized module should verify");
+        verify(&module).expect("canonicalized module should verify");
     }
 
     #[test]
@@ -2687,7 +2752,7 @@ mod tests {
                 .iter()
                 .any(|node| matches!(node, IrNode::DefaultParameter { .. }))
         );
-        crate::verify(&module).expect("removed defaults should verify");
+        verify(&module).expect("removed defaults should verify");
     }
 
     #[test]
@@ -2713,7 +2778,7 @@ mod tests {
             module.node(defaults[1].1),
             Some(IrNode::Binary { lhs, .. }) if *lhs == parameters[0]
         ));
-        crate::verify(&module).expect("parameter defaults should verify");
+        verify(&module).expect("parameter defaults should verify");
     }
 
     #[test]

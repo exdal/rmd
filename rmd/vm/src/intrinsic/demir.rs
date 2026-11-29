@@ -382,4 +382,8 @@ impl Evaluator<'_> {
             None => Ok(GenericValue::Null),
         }
     }
+
+    pub(crate) fn embed_icon(&mut self, value: GenericValue) -> Result<GenericValue> {
+        todo!()
+    }
 }

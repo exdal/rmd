@@ -19,6 +19,7 @@ pub use eliminate_forwarding_blocks::eliminate_forwarding_blocks;
 pub use eliminate_unreachable_blocks::eliminate_unreachable_blocks;
 pub use merge_linear_blocks::merge_linear_blocks;
 pub use peephole::peephole;
+pub(crate) use simplify_phis::replace_all_uses;
 pub use simplify_phis::simplify_phis;
 pub use sparse_constant_propagation::sparse_constant_propagation;
 

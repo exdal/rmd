@@ -17,7 +17,7 @@ pub use ast_lowering::IrModuleBuilder;
 pub use lower::lower;
 use objtree::{ObjectTree, TypeId};
 pub use prelude::Intrinsic;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 pub use verify::{VerifyError, verify};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -542,6 +542,8 @@ pub struct Module {
     pub static_count: u32,
     pub index: ProcIndex,
     pub node_lines: LineTable<IrNodeId>,
+    /// `demir-embed/<hash>.dmi` to the base64 text the call carried
+    pub embedded_icons: FxHashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default)]

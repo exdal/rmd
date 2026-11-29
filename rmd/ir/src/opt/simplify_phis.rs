@@ -91,7 +91,7 @@ pub fn simplify_phis(module: &mut Module) {
     }
 }
 
-pub(super) trait Replace {
+pub(crate) trait Replace {
     fn replacement(&self, id: IrNodeId) -> Option<IrNodeId>;
 }
 
@@ -180,7 +180,7 @@ fn replace_optional(id: &mut Option<IrNodeId>, replacements: &impl Replace) {
     }
 }
 
-pub(super) fn replace_all_uses(module: &mut Module, replacements: &impl Replace) {
+pub(crate) fn replace_all_uses(module: &mut Module, replacements: &impl Replace) {
     for node in &mut module.nodes {
         replace_operands(node, replacements);
     }
