@@ -84,6 +84,7 @@ fn palette_thumbnails_fall_back_to_a_standalone_bake_when_no_sprite_matches() {
         profile: selected_profile,
         icon_states: Default::default(),
         uses_external_libraries: false,
+        embedded_icons: Default::default(),
     });
     assert!(environment.load_icons(&[], &Progress::new()).is_empty());
 

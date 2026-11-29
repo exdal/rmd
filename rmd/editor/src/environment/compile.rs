@@ -1,5 +1,7 @@
 use base::{arena::StrArena, location::FileId, path::TreePath};
 use std::{
+    collections::HashMap,
+    env,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -100,7 +102,7 @@ impl Default for BakeOptions {
 
 /// `DM_BAKE=0` turns baking off for one run without touching the saved setting.
 pub fn baking_enabled(setting: bool) -> bool {
-    std::env::var_os("DM_BAKE").map_or(setting, |value| value != "0")
+    env::var_os("DM_BAKE").map_or(setting, |value| value != "0")
 }
 
 pub(crate) fn compile(entry: &Path, options: &BakeOptions, progress: &Progress) -> Result<Compiled, LoadError> {
@@ -153,11 +155,12 @@ pub(crate) fn compile(entry: &Path, options: &BakeOptions, progress: &Progress) 
             } = view.profile.unwrap_or_default();
             let profiles = selection.as_ref().map(|(_, profiles)| profiles.clone());
             let (program, codegen_error) = match (view.module, selection) {
-                (Some(module), Some((profile, _))) => {
+                (Some(mut module), Some((profile, _))) => {
                     let definition = vm::profile::ProfileDefinition::resolve(&view.tree, &module.index, profile);
                     let roots = definition.entry_points();
                     let uses_external_libraries =
                         module.calls_intrinsic(&[vm::Intrinsic::CallExt, vm::Intrinsic::LoadExt]);
+                    let embedded_icons = module.embedded_icons.drain().collect::<HashMap<_, _>>();
                     match codegen::generate_reachable(&module, &view.tree, &roots, &vm::bake::host_reads()) {
                         Ok(module) => (
                             Some(BakeProgram {
@@ -166,6 +169,7 @@ pub(crate) fn compile(entry: &Path, options: &BakeOptions, progress: &Progress) 
                                 profile,
                                 icon_states: vm::IconStates::default(),
                                 uses_external_libraries,
+                                embedded_icons,
                             }),
                             None,
                         ),

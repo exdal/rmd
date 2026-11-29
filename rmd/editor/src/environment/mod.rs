@@ -16,6 +16,7 @@ use base::{
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    fs, io,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
@@ -40,6 +41,8 @@ pub struct BakeProgram {
     pub profile: objtree::TypeId,
     pub icon_states: vm::IconStates,
     pub uses_external_libraries: bool,
+    /// `demir-embed/<hash>.dmi` to the base64 text the compiler folded into it
+    pub embedded_icons: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,15 +176,15 @@ impl Environment {
         self.builtin_files.contains(&id)
     }
 
-    pub fn file(&self, id: base::location::FileId) -> Option<&Path> {
+    pub fn file(&self, id: FileId) -> Option<&Path> {
         self.files.get(id.0 as usize).map(PathBuf::as_path)
     }
 
-    pub fn bake_file(&self, id: base::location::FileId) -> Option<&Path> {
+    pub fn bake_file(&self, id: FileId) -> Option<&Path> {
         self.bake_files.get(id.0 as usize).map(PathBuf::as_path)
     }
 
-    pub fn relative_bake_file(&self, id: base::location::FileId) -> Option<&Path> {
+    pub fn relative_bake_file(&self, id: FileId) -> Option<&Path> {
         let path = self.bake_file(id)?;
 
         Some(path.strip_prefix(self.base_dir()).unwrap_or(path))
@@ -226,8 +229,9 @@ impl Environment {
 
     /// `#define FILE_DIR "icons"`
     pub fn load_icons(&mut self, search_dirs: &[PathBuf], progress: &Progress) -> Vec<(String, IconError)> {
-        let names: Vec<String> = self.icon_paths().into_iter().map(String::from).collect();
+        let names = self.icon_paths().into_iter().map(String::from).collect::<Vec<_>>();
         let base = self.base_dir().to_path_buf();
+        let embedded = self.bake_program.as_ref().map(|program| &program.embedded_icons);
         let mut failures = Vec::new();
 
         progress.enter(Stage::Icons, names.len());
@@ -235,14 +239,21 @@ impl Environment {
             if progress.is_cancelled() {
                 break;
             }
-            progress.advance(&name);
-            let found = find_resource(&base, search_dirs, &name).unwrap_or_else(|| base.join(&name));
 
-            match IconFile::load_info(&found) {
-                Ok(info) => {
+            progress.advance(&name);
+            let loaded = match embedded.and_then(|icons| icons.get(&name)) {
+                Some(base64) => IconFile::decode_embedded(name.clone(), base64).map(|info| (info, None)),
+                None => {
+                    let found = find_resource(&base, search_dirs, &name).unwrap_or_else(|| base.join(&name));
+                    IconFile::load_info(&found).map(|info| (info, Some(found)))
+                },
+            };
+
+            match loaded {
+                Ok((info, found)) => {
                     self.icons.insert(name.clone(), info.metadata.clone());
                     self.icon_info.insert(name, info);
-                    self.icon_files.push(found);
+                    self.icon_files.extend(found);
                 },
                 Err(e) => failures.push((name, e)),
             }
@@ -259,9 +270,9 @@ impl Environment {
         failures
     }
 
-    pub fn fingerprint(&self) -> std::io::Result<CodebaseHash> {
+    pub fn fingerprint(&self) -> io::Result<CodebaseHash> {
         self.fingerprint
-            .ok_or_else(|| std::io::Error::other("the codebase was not loaded from disk"))
+            .ok_or_else(|| io::Error::other("the codebase was not loaded from disk"))
     }
 
     pub fn git_hint(&self) -> Option<String> {
@@ -298,7 +309,7 @@ fn find_resource(base: &Path, search_dirs: &[PathBuf], name: &str) -> Option<Pat
 fn resolve_resource_path(dir: &Path, relative: &str) -> Option<PathBuf> {
     let mut current = dir.to_path_buf();
     for component in relative.split('/').filter(|part| !part.is_empty()) {
-        let entry = std::fs::read_dir(&current).ok()?.filter_map(Result::ok).find(|entry| {
+        let entry = fs::read_dir(&current).ok()?.filter_map(Result::ok).find(|entry| {
             entry
                 .file_name()
                 .to_str()

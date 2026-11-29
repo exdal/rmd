@@ -86,6 +86,7 @@ pub(crate) fn compile_environment(prelude: &[(&'static str, &'static str)]) -> E
         profile,
         icon_states: Default::default(),
         uses_external_libraries: false,
+        embedded_icons: Default::default(),
     });
 
     environment
