@@ -179,7 +179,7 @@ pub fn cleanup_previous_update() {
         return;
     };
 
-    for path in [sibling(&exe, "", ".old"), sibling(&exe, ".", ".download")] {
+    for path in [sibling(&exe, ".", ".old"), sibling(&exe, ".", ".download")] {
         let _ = fs::remove_file(path);
     }
 }
@@ -304,7 +304,7 @@ fn replace_exe(exe: &Path, download: &Path) -> io::Result<()> {
 #[cfg(windows)]
 fn replace_exe(exe: &Path, download: &Path) -> io::Result<()> {
     // a running executable can be renamed but not deleted
-    let old = sibling(exe, "", ".old");
+    let old = sibling(exe, ".", ".old");
     fs::rename(exe, &old).map_err(failed("replace", exe))?;
 
     if let Err(error) = fs::rename(download, exe) {
@@ -313,7 +313,21 @@ fn replace_exe(exe: &Path, download: &Path) -> io::Result<()> {
         return Err(failed("replace", exe)(error));
     }
 
+    hide_file(&old);
+
     Ok(())
+}
+
+#[cfg(windows)]
+fn hide_file(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW};
+
+    let wide = path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    if unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_HIDDEN) } == 0 {
+        log::warn!("could not hide {}", path.display());
+    }
 }
 
 fn failed(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> io::Error {
@@ -440,6 +454,27 @@ mod tests {
         assert_eq!(fs::read(&exe).unwrap(), b"new build");
         assert_eq!(fs::metadata(&exe).unwrap().permissions().mode() & 0o777, 0o750);
         assert_eq!(progress.load(Ordering::Relaxed), 9);
+        assert!(!sibling(&exe, ".", ".download").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn install_replaces_the_executable_and_hides_the_old_one() {
+        use std::os::windows::fs::MetadataExt;
+
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+
+        let dir = TempDir::new("self-update-windows");
+        let exe = dir.join("rmde.exe");
+        fs::write(&exe, b"old").unwrap();
+
+        let progress = AtomicU64::new(0);
+        install(&exe, Cursor::new(b"new build"), &asset_for(b"new build"), &progress).unwrap();
+
+        let old = sibling(&exe, ".", ".old");
+        assert_eq!(fs::read(&exe).unwrap(), b"new build");
+        assert_eq!(fs::read(&old).unwrap(), b"old");
+        assert_ne!(fs::metadata(&old).unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN, 0);
         assert!(!sibling(&exe, ".", ".download").exists());
     }
 
