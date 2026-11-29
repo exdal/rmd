@@ -383,7 +383,9 @@ impl Evaluator<'_> {
         }
     }
 
-    pub(crate) fn embed_icon(&mut self, value: GenericValue) -> Result<GenericValue> {
-        todo!()
+    pub(crate) fn embed_icon(&self, name: &str) -> Result<GenericValue> {
+        Err(self.fault(FaultKind::Unsupported(format!(
+            "{name}() with an argument that is not a text literal. Embedded resources are processed during compile time"
+        ))))
     }
 }

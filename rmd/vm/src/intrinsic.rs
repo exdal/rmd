@@ -151,7 +151,7 @@ impl Evaluator<'_> {
 
             Intrinsic::DemirMapPath => self.map_path(),
 
-            Intrinsic::DemirEmbedIcon => self.embed_icon(arg(0)),
+            Intrinsic::DemirEmbedIcon => self.embed_icon(name),
 
             Intrinsic::DemirRebake
             | Intrinsic::DemirModularPreview
