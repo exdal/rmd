@@ -10,4 +10,8 @@ pub(crate) const COMMIT_URL: Option<&str> = option_env!("RMD_COMMIT_URL");
 
 pub(crate) const REPOSITORY_URL: Option<&str> = option_env!("RMD_REPOSITORY_URL");
 
+pub(crate) const TARGET: &str = env!("RMD_TARGET");
+
+pub(crate) const SELF_UPDATE: bool = option_env!("RMD_SELF_UPDATE").is_some();
+
 pub(crate) const CONTRIBUTORS: &str = include_str!(concat!(env!("OUT_DIR"), "/contributors.txt"));

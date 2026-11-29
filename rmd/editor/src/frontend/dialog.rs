@@ -161,6 +161,10 @@ impl UiState {
             ui.close_current_popup();
         }
 
+        if pressed == Some(0) {
+            self.is_relaunch_requested = false;
+        }
+
         pressed == Some(1)
     }
 

@@ -15,11 +15,13 @@ pub(crate) mod update;
 
 use std::{
     collections::{HashSet, VecDeque},
+    env,
+    error::Error,
     fmt::Display,
     fs, mem,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
-    process::ExitCode,
+    process::{Command, ExitCode},
     sync::Arc,
     time::Instant,
 };
@@ -88,8 +90,10 @@ fn style_base(themes: &Themes, settings: &Settings) -> Style {
 pub(crate) fn run() -> ExitCode {
     logging::init();
     crash::install();
+    update::cleanup_previous_update();
+    let exe = env::current_exe().ok();
 
-    let arguments = std::env::args().skip(1).map(PathBuf::from).collect::<Vec<_>>();
+    let arguments = env::args().skip(1).map(PathBuf::from).collect::<Vec<_>>();
     let arguments = match parse_arguments(&arguments) {
         Ok(arguments) => arguments,
         Err(error) => {
@@ -225,12 +229,30 @@ pub(crate) fn run() -> ExitCode {
     }
 
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            if app.ui.is_relaunch_requested() {
+                relaunch(exe.as_deref());
+            }
+
+            ExitCode::SUCCESS
+        },
         Err(e) => {
             show_error("rmd stopped unexpectedly", &format!("the event loop failed: {e}"));
 
             ExitCode::FAILURE
         },
+    }
+}
+
+fn relaunch(exe: Option<&Path>) {
+    let Some(exe) = exe else {
+        log::error!("could not relaunch: the executable path is unknown");
+
+        return;
+    };
+
+    if let Err(error) = Command::new(exe).args(env::args_os().skip(1)).spawn() {
+        log::error!("could not relaunch {}: {error}", exe.display());
     }
 }
 
@@ -757,7 +779,7 @@ impl App {
         Some(path)
     }
 
-    fn shutdown(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+    fn shutdown(&mut self) -> Result<(), Box<dyn Error>> {
         self.capture_window_settings();
 
         if let Some(renderer) = self.renderer.as_mut() {
@@ -799,7 +821,7 @@ impl App {
     }
 
     fn is_busy(&self) -> bool {
-        self.loader.is_busy() || self.session.has_background_work() || self.ui.is_checking_for_updates()
+        self.loader.is_busy() || self.session.has_background_work() || self.ui.is_updating()
     }
 
     fn schedule_frame(&self, event_loop: &ActiveEventLoop, frame_start: Instant, demand: FrameDemand, status: Status) {
@@ -844,7 +866,7 @@ fn install_profiles() -> Vec<String> {
     crate::environment::profile::scan_profiles(&dir)
 }
 
-fn bake_options(settings: &Settings, environment: Option<&std::path::Path>) -> BakeOptions {
+fn bake_options(settings: &Settings, environment: Option<&Path>) -> BakeOptions {
     BakeOptions {
         enabled: crate::environment::compile::baking_enabled(settings.bake_enabled),
         optimizations_enabled: settings.optimizations_enabled,

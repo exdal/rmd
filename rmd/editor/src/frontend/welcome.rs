@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::Ordering,
+};
 
 use dear_imgui_rs::{StyleColor, Ui};
 use ui::{
@@ -12,7 +15,7 @@ use super::{
 };
 use crate::coop::panel::shared_maps;
 use crate::{
-    app::update::Release,
+    app::update::{Release, UpdateCheck},
     environment::{
         panel::{DIAGNOSTIC_WARNING_COLOR, DiagnosticsState},
         session::DiagnosticSeverity,
@@ -44,6 +47,8 @@ pub(super) struct WelcomeOutput {
     pub(super) open: Option<OpenRequest>,
     pub(super) new_map_dialog: bool,
     pub(super) forget: Option<ForgetRequest>,
+    pub(super) start_update: bool,
+    pub(super) restart: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -53,14 +58,61 @@ struct RecentEntry {
     forget: bool,
 }
 
-fn draw_welcome_subtitle(ui: &Ui, release: Option<&Release>) {
-    if let Some(release) = release {
-        let _color = ui.push_style_color(StyleColor::TextLink, UPDATE_AVAILABLE_COLOR);
-        ui.text_link_open_url(format!("{} available", release.version), &release.url);
-        ui.same_line();
-        ui.text_disabled("\u{2022}");
-        ui.same_line();
+fn draw_release_link(ui: &Ui, release: &Release) {
+    let _color = ui.push_style_color(StyleColor::TextLink, UPDATE_AVAILABLE_COLOR);
+    ui.text_link_open_url(format!("{} available", release.version), &release.url);
+}
+
+fn draw_update_separator(ui: &Ui) {
+    ui.same_line();
+    ui.text_disabled("\u{2022}");
+    ui.same_line();
+}
+
+fn draw_update_status(ui: &Ui, update: Option<&UpdateCheck>, out: &mut WelcomeOutput) {
+    match update {
+        Some(UpdateCheck::Available(release)) => {
+            draw_release_link(ui, release);
+            if release.asset.is_some() {
+                ui.same_line();
+                let _color = ui.push_style_color(StyleColor::TextLink, UPDATE_AVAILABLE_COLOR);
+                if ui.text_link("Update") {
+                    out.start_update = true;
+                }
+            }
+        },
+
+        Some(UpdateCheck::Downloading { release, progress, .. }) => {
+            let size = release.asset.as_ref().map_or(0, |asset| asset.size).max(1);
+            let percent = (progress.load(Ordering::Relaxed) * 100 / size).min(100);
+            ui.text_disabled(format!("Downloading {}... {percent}%", release.version));
+        },
+
+        Some(UpdateCheck::Installed(release)) => {
+            let _color = ui.push_style_color(StyleColor::TextLink, UPDATE_AVAILABLE_COLOR);
+            if ui.text_link(format!("Restart to update to {}", release.version)) {
+                out.restart = true;
+            }
+        },
+
+        Some(UpdateCheck::Failed { release, error }) => {
+            ui.text_colored(SAVE_ERROR_COLOR, "Update failed");
+            if ui.is_item_hovered() {
+                ui.tooltip_text(error);
+            }
+
+            ui.same_line();
+            draw_release_link(ui, release);
+        },
+
+        Some(UpdateCheck::Idle | UpdateCheck::Checking(_) | UpdateCheck::Current) | None => return,
     }
+
+    draw_update_separator(ui);
+}
+
+fn draw_welcome_subtitle(ui: &Ui, update: Option<&UpdateCheck>, out: &mut WelcomeOutput) {
+    draw_update_status(ui, update, out);
 
     draw_build_info(ui);
 
@@ -155,11 +207,7 @@ impl UiState {
         let maps_expanded = &mut self.welcome_maps_expanded;
         let diagnostics = &mut self.diagnostics;
         let codebase = session.environment_path();
-        let release = if settings.check_for_updates {
-            self.update_check.poll()
-        } else {
-            None
-        };
+        let update = settings.check_for_updates.then_some(&self.update_check);
         let window = ui.window(&self.welcome_window).opened(show_welcome).focused(focus);
         window.build(|| {
             if settings.focus_windows_on_hover && !focus_requested {
@@ -178,7 +226,7 @@ impl UiState {
             ui.dummy([0.0, min_indent]);
             ui.indent_by(indent);
 
-            draw_welcome_title(ui, codebase, release);
+            draw_welcome_title(ui, codebase, update, out);
 
             ui.dummy([0.0, min_indent]);
 
@@ -213,12 +261,12 @@ impl UiState {
     }
 }
 
-fn draw_welcome_title(ui: &Ui, codebase: Option<&Path>, release: Option<&Release>) {
+fn draw_welcome_title(ui: &Ui, codebase: Option<&Path>, update: Option<&UpdateCheck>, out: &mut WelcomeOutput) {
     draw_app_title(ui);
 
     match codebase {
         Some(codebase) => ui.text_disabled(codebase.display().to_string()),
-        None => draw_welcome_subtitle(ui, release),
+        None => draw_welcome_subtitle(ui, update, out),
     }
 }
 

@@ -276,6 +276,7 @@ pub struct UiState {
     pub(crate) copy_to_clipboard: Option<String>,
     pub(crate) open_map: Option<PathBuf>,
     pub(crate) update_check: UpdateCheck,
+    pub(crate) is_relaunch_requested: bool,
     pub(crate) demand: Cell<FrameDemand>,
 }
 
@@ -361,12 +362,17 @@ impl UiState {
             copy_to_clipboard: None,
             open_map: None,
             update_check: UpdateCheck::default(),
+            is_relaunch_requested: false,
             demand: Cell::new(FrameDemand::Idle),
         })
     }
 
-    pub fn is_checking_for_updates(&self) -> bool {
-        self.update_check.is_checking()
+    pub fn is_updating(&self) -> bool {
+        self.update_check.is_busy()
+    }
+
+    pub fn is_relaunch_requested(&self) -> bool {
+        self.is_relaunch_requested
     }
 
     #[cfg(test)]
@@ -471,6 +477,7 @@ impl UiState {
         if settings.check_for_updates {
             self.update_check.start();
         }
+        self.update_check.poll();
 
         let root = self.draw_dockspace(ui, session)?;
 
@@ -530,6 +537,15 @@ impl UiState {
             Some(ForgetRequest::Codebase(path)) => settings.forget_codebase(&path),
             Some(ForgetRequest::Map(path)) => settings.forget_recent(&path),
             None => {},
+        }
+
+        if welcome.start_update {
+            self.update_check.start_download();
+        }
+
+        if welcome.restart {
+            self.is_relaunch_requested = true;
+            self.request_exit();
         }
 
         let pick_new_map_path = self.draw_new_map(ui, session, welcome.new_map_dialog || menu.new_map);

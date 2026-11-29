@@ -170,6 +170,8 @@ jobs:
         run: cargo test --workspace --all-targets --all-features --locked
 
       - name: Build the editor
+        env:
+          RMD_SELF_UPDATE: 1
         run: cargo build --release --locked --package editor --bin rmde --target x86_64-pc-windows-msvc
 
       - name: Build the server
@@ -177,18 +179,16 @@ jobs:
 
       - name: Stage the Windows artifacts
         shell: pwsh
-        env:
-          VERSION: ${{ needs.metadata.outputs.version }}
         run: |
           New-Item -ItemType Directory -Path 'dist' -Force | Out-Null
-          Copy-Item -LiteralPath 'target/x86_64-pc-windows-msvc/release/rmde.exe' -Destination (Join-Path 'dist' "rmd-$env:VERSION-x86_64-pc-windows-msvc.exe")
-          Copy-Item -LiteralPath 'target/x86_64-pc-windows-msvc/release/rmds.exe' -Destination (Join-Path 'dist' "rmd-server-$env:VERSION-x86_64-pc-windows-msvc.exe")
+          Copy-Item -LiteralPath 'target/x86_64-pc-windows-msvc/release/rmde.exe' -Destination (Join-Path 'dist' "rmd-x86_64-pc-windows-msvc.exe")
+          Copy-Item -LiteralPath 'target/x86_64-pc-windows-msvc/release/rmds.exe' -Destination (Join-Path 'dist' "rmd-server-x86_64-pc-windows-msvc.exe")
 
       - name: Upload the Windows editor artifact
         uses: actions/upload-artifact@v4
         with:
           name: rmd-${{ needs.metadata.outputs.version }}-x86_64-pc-windows-msvc.exe
-          path: dist/rmd-${{ needs.metadata.outputs.version }}-x86_64-pc-windows-msvc.exe
+          path: dist/rmd-x86_64-pc-windows-msvc.exe
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
@@ -205,7 +205,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: rmd-server-${{ needs.metadata.outputs.version }}-x86_64-pc-windows-msvc.exe
-          path: dist/rmd-server-${{ needs.metadata.outputs.version }}-x86_64-pc-windows-msvc.exe
+          path: dist/rmd-server-x86_64-pc-windows-msvc.exe
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
@@ -250,14 +250,14 @@ jobs:
         run: cargo test --workspace --all-targets --all-features --locked
 
       - name: Build the editor
+        env:
+          RMD_SELF_UPDATE: 1
         run: cargo build --release --locked --package editor --bin rmde --target x86_64-unknown-linux-gnu
 
       - name: Build the server
         run: cargo build --release --locked --package net --bin rmds --target x86_64-unknown-linux-gnu
 
       - name: Stage and inspect the Linux artifacts
-        env:
-          VERSION: ${{ needs.metadata.outputs.version }}
         run: |
           mkdir -p dist
           stage() {
@@ -270,14 +270,14 @@ jobs:
               exit 1
             fi
           }
-          stage rmde "rmd-$VERSION-x86_64-unknown-linux-gnu"
-          stage rmds "rmd-server-$VERSION-x86_64-unknown-linux-gnu"
+          stage rmde "rmd-x86_64-unknown-linux-gnu"
+          stage rmds "rmd-server-x86_64-unknown-linux-gnu"
 
       - name: Upload the Linux editor artifact
         uses: actions/upload-artifact@v4
         with:
           name: rmd-${{ needs.metadata.outputs.version }}-x86_64-unknown-linux-gnu
-          path: dist/rmd-${{ needs.metadata.outputs.version }}-x86_64-unknown-linux-gnu
+          path: dist/rmd-x86_64-unknown-linux-gnu
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
@@ -286,7 +286,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: rmd-server-${{ needs.metadata.outputs.version }}-x86_64-unknown-linux-gnu
-          path: dist/rmd-server-${{ needs.metadata.outputs.version }}-x86_64-unknown-linux-gnu
+          path: dist/rmd-server-x86_64-unknown-linux-gnu
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
@@ -320,14 +320,14 @@ jobs:
         run: cargo test --workspace --all-targets --all-features --locked
 
       - name: Build the editor
+        env:
+          RMD_SELF_UPDATE: 1
         run: cargo build --release --locked --package editor --bin rmde --target aarch64-apple-darwin
 
       - name: Build the server
         run: cargo build --release --locked --package net --bin rmds --target aarch64-apple-darwin
 
       - name: Stage and inspect the macOS artifacts
-        env:
-          VERSION: ${{ needs.metadata.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
 
@@ -344,14 +344,14 @@ jobs:
               throw "$Name links libraries outside the system: $($foreign -join ', ')"
             }
           }
-          Stage 'rmde' "rmd-$env:VERSION-aarch64-apple-darwin"
-          Stage 'rmds' "rmd-server-$env:VERSION-aarch64-apple-darwin"
+          Stage 'rmde' "rmd-aarch64-apple-darwin"
+          Stage 'rmds' "rmd-server-aarch64-apple-darwin"
 
       - name: Upload the macOS editor artifact
         uses: actions/upload-artifact@v4
         with:
           name: rmd-${{ needs.metadata.outputs.version }}-aarch64-apple-darwin
-          path: dist/rmd-${{ needs.metadata.outputs.version }}-aarch64-apple-darwin
+          path: dist/rmd-aarch64-apple-darwin
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
@@ -360,7 +360,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: rmd-server-${{ needs.metadata.outputs.version }}-aarch64-apple-darwin
-          path: dist/rmd-server-${{ needs.metadata.outputs.version }}-aarch64-apple-darwin
+          path: dist/rmd-server-aarch64-apple-darwin
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
