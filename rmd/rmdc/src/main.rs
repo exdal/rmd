@@ -23,13 +23,17 @@ use base::{
     location::{FileId, Location},
     path::TreePath,
     source::{SourceMap, read_source},
-    types::ProcId,
+    types::{ProcId, ProcKind, Value},
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
+    env,
+    error::Error,
     fmt::Write,
+    fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Instant,
 };
 
 use dmi::{IconFile, metadata::IconState};
@@ -49,7 +53,7 @@ fn usage() -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
+    let mut args = env::args().skip(1);
     let (Some(command), Some(path)) = (args.next(), args.next().map(PathBuf::from)) else {
         return usage();
     };
@@ -146,7 +150,7 @@ fn parse_entry_selection(args: Vec<String>, allow_all: bool) -> Option<EntrySele
     }
 }
 
-fn dump_tokens(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+fn dump_tokens(path: &PathBuf) -> Result<(), Box<dyn Error>> {
     let source = read_source(path)?;
     let (tokens, errors) = lexer::tokenize(&source);
 
@@ -162,7 +166,7 @@ fn dump_tokens(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn dump_preprocessed(path: &PathBuf, is_stddef: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn dump_preprocessed(path: &PathBuf, is_stddef: bool) -> Result<(), Box<dyn Error>> {
     let arena = StrArena::new();
     let preprocessed = preprocessor(&arena, is_stddef).run(path)?;
 
@@ -185,7 +189,7 @@ fn dump_preprocessed(path: &PathBuf, is_stddef: bool) -> Result<(), Box<dyn std:
     Ok(())
 }
 
-fn dump_tree(path: &PathBuf, is_stddef: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn dump_tree(path: &PathBuf, is_stddef: bool) -> Result<(), Box<dyn Error>> {
     let arena = StrArena::new();
 
     println!("=== PREPROCESS ===");
@@ -207,7 +211,7 @@ fn dump_tree(path: &PathBuf, is_stddef: bool) -> Result<(), Box<dyn std::error::
 
     println!("=== PARSE ===");
     let mut ast = ast::parse(&preprocessed.tokens).map_err(|error| {
-        std::io::Error::other(format_parse_error(
+        io::Error::other(format_parse_error(
             &error,
             &preprocessed.sources,
             preprocessed.entry,
@@ -230,7 +234,7 @@ fn dump_tree(path: &PathBuf, is_stddef: bool) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-fn dump_ir(path: &Path, selection: EntrySelection, is_stddef: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn dump_ir(path: &Path, selection: EntrySelection, is_stddef: bool) -> Result<(), Box<dyn Error>> {
     let arena = StrArena::new();
     let preprocessed = preprocessor(&arena, is_stddef).run(path)?;
     if !preprocessed.is_ok() {
@@ -240,7 +244,7 @@ fn dump_ir(path: &Path, selection: EntrySelection, is_stddef: bool) -> Result<()
     let mut ast = ast::parse(&preprocessed.tokens)?;
     let (tree, _) = sema::analyze(&mut ast);
     let (module, _) = ir::lower(&ast, &tree, false);
-    let color = std::env::var("DM_COLOR").is_ok();
+    let color = env::var("DM_COLOR").is_ok();
     let output = match selection {
         EntrySelection::All => ir::disasm::dump_with(&module, color),
         selection => {
@@ -258,7 +262,7 @@ fn dump_ir(path: &Path, selection: EntrySelection, is_stddef: bool) -> Result<()
     Ok(())
 }
 
-fn dump_bytecode(path: &Path, selection: EntrySelection, is_stddef: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn dump_bytecode(path: &Path, selection: EntrySelection, is_stddef: bool) -> Result<(), Box<dyn Error>> {
     let arena = StrArena::new();
     let preprocessed = preprocessor(&arena, is_stddef).run(path)?;
     if !preprocessed.is_ok() {
@@ -282,7 +286,7 @@ fn dump_bytecode(path: &Path, selection: EntrySelection, is_stddef: bool) -> Res
 
 fn resolve_entry(
     tree: &ObjectTree, index: &ProcIndex, selection: &EntrySelection,
-) -> Result<ResolvedEntry, Box<dyn std::error::Error>> {
+) -> Result<ResolvedEntry, Box<dyn Error>> {
     match selection {
         EntrySelection::Auto => {
             if let Some(proc) = index.inherited_body(tree, TypeId::ROOT, &"main".into()) {
@@ -294,32 +298,32 @@ fn resolve_entry(
                 return Ok(ResolvedEntry { proc, world: true });
             }
 
-            Err(std::io::Error::other("missing /proc/main and /world/New").into())
+            Err(io::Error::other("missing /proc/main and /world/New").into())
         },
         EntrySelection::Explicit(text) => {
             let path = TreePath::parse(text);
             let Some(name) = path.name() else {
-                return Err(std::io::Error::other(format!("entry path {text:?} has no procedure name")).into());
+                return Err(io::Error::other(format!("entry path {text:?} has no procedure name")).into());
             };
             let owner_path = TreePath::new(path.declaration_owner().to_vec(), true);
             let Some(owner) = tree.id_of(&owner_path) else {
-                return Err(std::io::Error::other(format!("entry owner {owner_path} does not exist")).into());
+                return Err(io::Error::other(format!("entry owner {owner_path} does not exist")).into());
             };
             let Some(proc) = index.inherited_body(tree, owner, name) else {
-                return Err(std::io::Error::other(format!("entry procedure {text} does not exist")).into());
+                return Err(io::Error::other(format!("entry procedure {text} does not exist")).into());
             };
             let world = tree.id_of(&TreePath::parse("/world")) == Some(owner) && name.as_str() == "New";
 
             Ok(ResolvedEntry { proc, world })
         },
-        EntrySelection::All => Err(std::io::Error::other("--all does not select an entry procedure").into()),
+        EntrySelection::All => Err(io::Error::other("--all does not select an entry procedure").into()),
     }
 }
 
 fn bake_map(
     entry: &Path, map_path: &Path, summary: bool, check_edit: bool, limits: vm::Limits, is_stddef: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let compile_started = std::time::Instant::now();
+) -> Result<(), Box<dyn Error>> {
+    let compile_started = Instant::now();
     let arena = StrArena::new();
     let preprocessed = preprocessor(&arena, is_stddef).with_baking(true).run(entry)?;
     let source_root = source_root(&preprocessed.sources, preprocessed.entry, entry);
@@ -333,7 +337,7 @@ fn bake_map(
         return Err("preprocessing failed".into());
     }
     let mut ast = ast::parse(&preprocessed.tokens).map_err(|error| {
-        std::io::Error::other(format_parse_error(
+        io::Error::other(format_parse_error(
             &error,
             &preprocessed.sources,
             preprocessed.entry,
@@ -341,7 +345,7 @@ fn bake_map(
         ))
     })?;
     let (tree, errors) = sema::analyze(&mut ast);
-    let (ir_module, _) = ir::lower(&ast, &tree, true);
+    let (mut ir_module, _) = ir::lower(&ast, &tree, true);
     let uses = ir_module.procs.iter().flat_map(|procedure| {
         ir_module
             .named_variables(procedure)
@@ -371,6 +375,7 @@ fn bake_map(
     let definition = vm::profile::ProfileDefinition::resolve(&tree, &ir_module.index, profile);
     let roots = definition.entry_points();
     let module = codegen::generate_reachable(&ir_module, &tree, &roots, &vm::bake::host_reads())?;
+    let embedded_icons = ir_module.embedded_icons.drain().collect::<HashMap<_, _>>();
     drop(ast);
     eprintln!("compiled in {:.2}s", compile_started.elapsed().as_secs_f32());
     let roots = entry
@@ -379,9 +384,9 @@ fn bake_map(
         .into_iter()
         .chain(preprocessed.resource_dirs.iter().cloned())
         .collect::<Vec<_>>();
-    let icons = icon_states(&tree, &module, &roots);
+    let icons = icon_states(&tree, &module, &roots, &embedded_icons);
 
-    let source = std::fs::read_to_string(map_path)?;
+    let source = fs::read_to_string(map_path)?;
     let (map, errors) = dmm::parser::parse(&source);
     if !errors.is_empty() {
         return Err(format!("{} map parse errors", errors.len()).into());
@@ -440,7 +445,7 @@ fn bake_map(
         })
         .flatten();
 
-    let bake_started = std::time::Instant::now();
+    let bake_started = Instant::now();
     let mut bake = vm::bake::Bake::with_profile_and_progress(
         &tree,
         &module,
@@ -476,10 +481,7 @@ fn bake_map(
                 .find(|(name, _)| name.as_str() == "icon_state")
                 .map(|(_, value)| value.clone())
         });
-        if baked.is_some()
-            && baked.as_ref().unwrap_or(&base::types::Value::Null)
-                != fallback.as_ref().unwrap_or(&base::types::Value::Null)
-        {
+        if baked.is_some() && baked.as_ref().unwrap_or(&Value::Null) != fallback.as_ref().unwrap_or(&Value::Null) {
             changed += 1;
         }
         if !summary {
@@ -541,11 +543,11 @@ fn bake_map(
     if let Some(atom) = edit_atom {
         let before = bake.appearances.clone();
         let lighting_before = bake.lighting.clone();
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let affected = bake.update(&tree, &module, Vec::new(), &[atom.instance]);
         report_bake_output(&mut bake);
         let remove_us = started.elapsed().as_micros();
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         bake.update(&tree, &module, vec![atom], &[]);
         report_bake_output(&mut bake);
         let restore_us = started.elapsed().as_micros();
@@ -564,26 +566,35 @@ fn bake_map(
     Ok(())
 }
 
-/// `'icons/obj/doors.dmi'` from any var initializer or proc constant, with its state names read off disk.
-fn icon_states(tree: &ObjectTree, module: &codegen::Module, roots: &[PathBuf]) -> vm::IconStates {
+/// `'icons/obj/doors.dmi'` from any var initializer or proc constant, with its state names read off disk or decoded
+/// from the embed the compiler folded into it
+fn icon_states(
+    tree: &ObjectTree, module: &codegen::Module, roots: &[PathBuf], embedded: &HashMap<String, String>,
+) -> vm::IconStates {
     let names = tree
         .iter()
         .flat_map(|decl| decl.vars.values())
         .map(|var| &var.value)
         .chain(&module.constants)
         .filter_map(|value| match value {
-            base::types::Value::Resource(path) if path.to_ascii_lowercase().ends_with(".dmi") => Some(path.as_str()),
+            Value::Resource(path) if path.to_ascii_lowercase().ends_with(".dmi") => Some(path.as_str()),
             _ => None,
         })
         .collect::<BTreeSet<_>>();
 
     vm::IconStates::new(names.into_iter().filter_map(|name| {
-        let relative = file_path::forward_slashes(name);
-        let path = roots
-            .iter()
-            .map(|root| root.join(relative.as_ref()))
-            .find(|path| path.is_file())?;
-        let metadata = IconFile::load_metadata(path).ok()?;
+        let metadata = match embedded.get(name) {
+            Some(base64) => IconFile::decode_embedded(name.to_owned(), base64).ok()?.metadata,
+            None => {
+                let relative = file_path::forward_slashes(name);
+                let path = roots
+                    .iter()
+                    .map(|root| root.join(relative.as_ref()))
+                    .find(|path| path.is_file())?;
+
+                IconFile::load_metadata(path).ok()?
+            },
+        };
 
         Some((
             name.to_owned(),
@@ -611,9 +622,7 @@ fn report_bake_output(bake: &mut vm::bake::Bake) {
     }
 }
 
-fn eval(
-    path: &Path, selection: EntrySelection, limits: vm::Limits, is_stddef: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn eval(path: &Path, selection: EntrySelection, limits: vm::Limits, is_stddef: bool) -> Result<(), Box<dyn Error>> {
     for line in evaluate_file_with(path, selection, limits, is_stddef)? {
         println!("{line}");
     }
@@ -622,13 +631,13 @@ fn eval(
 }
 
 #[cfg(test)]
-fn evaluate_file(path: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+fn evaluate_file(path: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     evaluate_file_with(path, EntrySelection::Auto, vm::Limits::default(), true)
 }
 
 fn evaluate_file_with(
     path: &Path, selection: EntrySelection, limits: vm::Limits, is_stddef: bool,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+) -> Result<Vec<String>, Box<dyn Error>> {
     let arena = StrArena::new();
     let preprocessed = preprocessor(&arena, is_stddef).run(path)?;
     let source_root = source_root(&preprocessed.sources, preprocessed.entry, path);
@@ -643,7 +652,7 @@ fn evaluate_file_with(
     }
 
     let mut ast = ast::parse(&preprocessed.tokens).map_err(|error| {
-        std::io::Error::other(format_parse_error(
+        io::Error::other(format_parse_error(
             &error,
             &preprocessed.sources,
             preprocessed.entry,
@@ -673,7 +682,7 @@ fn evaluate_file_with(
     };
     result.map_err(|fault| {
         let report = fault.format_fault_report(&module, |file| relative_path(&preprocessed.sources, source_root, file));
-        std::io::Error::other(format!("runtime fault: {report}"))
+        io::Error::other(format!("runtime fault: {report}"))
     })?;
 
     Ok(runtime.take_output())
@@ -793,7 +802,7 @@ fn format_var(var: &VarDecl) -> String {
 }
 
 fn format_proc(proc: &ProcDecl) -> String {
-    let mut output = if proc.kind == base::types::ProcKind::Verb {
+    let mut output = if proc.kind == ProcKind::Verb {
         format!("verb/{}(", proc.name)
     } else {
         format!("proc/{}(", proc.name)
@@ -821,8 +830,8 @@ fn relative_path<'a>(sources: &'a SourceMap<'_>, source_root: &Path, file: FileI
     Some(path.strip_prefix(source_root).unwrap_or(path))
 }
 
-fn dump_map(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
-    let source = std::fs::read_to_string(path)?;
+fn dump_map(path: &PathBuf) -> Result<(), Box<dyn Error>> {
+    let source = fs::read_to_string(path)?;
     let (map, errors) = dmm::parser::parse(&source);
 
     for error in &errors {
@@ -848,8 +857,8 @@ fn dump_map(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 
 /// Byte-exact round trip is the only useful test of the writer: SS13 downstreams review map diffs by
 /// hand, so a save that reformats a file nobody edited is a bug even when it parses back identically.
-fn roundtrip_map(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
-    let source = std::fs::read_to_string(path)?;
+fn roundtrip_map(path: &PathBuf) -> Result<(), Box<dyn Error>> {
+    let source = fs::read_to_string(path)?;
     let (map, errors) = dmm::parser::parse(&source);
 
     for error in &errors {
@@ -874,7 +883,7 @@ fn roundtrip_map(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     Err(format!("{} does not round trip", path.display()).into())
 }
 
-fn dump_icon(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+fn dump_icon(path: &PathBuf) -> Result<(), Box<dyn Error>> {
     let icon = IconFile::load(path)?;
     print!("{}", render_icon(&icon));
 
