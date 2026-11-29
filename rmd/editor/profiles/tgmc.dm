@@ -15,6 +15,10 @@
 #define DEMIR_GROUP_PLATFORMS (1<<6)
 #define DEMIR_GROUP_UNDERFLOOR (DEMIR_GROUP_CABLES | DEMIR_GROUP_PIPES | DEMIR_GROUP_DISPOSALS)
 
+// If a TGMC coder sees this, please extract this into a real dmi so I can get rid of this shit.
+// This is just an embedded .dmi file that contains HULL, TOUGH, etc... labels that get nuked during smoothing.
+#define DEMIR_WALL_LABELS_DMI "iVBORw0KGgoAAAANSUhEUgAAAIAAAAAgCAYAAADaInAlAAAAfnpUWHREZXNjcmlwdGlvbgAAeJxTVnBydff0U3Dx9eQqSy0qzszPU7BVMNEz4OIsz0wpyQByjI24ODNSM9MzSiCc4pLEklQgUymjNCdHiYszJbOoGMg15OJMK0rMTYWw4YpK8kvTMwiqSknNK04lbFZpURouRcoKrn4uYG8AABKfOZEKPTmfAAADkUlEQVR42u2Xz04TURTGv9Zp+ZMOMiVttNiy0IWRBDaYkODGREBcIcJCFriAB8CFPkRd4APgAha4KFQWJrSyxYQEN5BgWCCGllZSQkeZxmJnYFxc7rUtbWkLJMScX9LMnHvuTO/Md865ZwCCIAiCIAiCIAiCIAiCIAiCIAiCIAiCIAiCIAjiP8FCr+DqEwhMmtVeOzQ0VlJj6awbDNxuNh1S7j32M2w9uvFvXQ776f8JfotVHWCventMANBTSdgczhwfH9NTSQAQ58XmvQl/qngdjxySKSsKnB72irbX94RPVhQAgKaqkOrYuZFWC/pdPhfef/1hOY/4g4Ojwp6dfYfBwdFTR+4DgOz5gQDMUkFgPUv8uc0dpAwTUxtRAMDURhQ1VuDj1g4cdgvCkRhskgU8SOY2dwAAf47Z9dU89HhXh+kPheEPhTGxtAI9lcRufBf+UBh6Kon9gwz8oTD2DzKYWFphQXky5g+FxVw+Nt7VUdE6nt+7aS5qOoKRBJJxA7EtA4uaLn7pQyAYSUCqU7CQSKCulonO/U6PhGAkgUVNx8x6HE9c183zVAAuLD8Wm5MfKKXmlxUA+aSM0s+RXSlqrCwIqsHmcOL1414AQL+3BQAwvbaKkbZ2ITgANDXYRaZPr63i5YP7GGlrF/4D9ae4XyUcagYAoM/tRjDCBAaA4VYPBnxuKC5WFRYSCQBArcwEH271oM/tFtVirJPZ9rprl75N8GqQbZdDWQHAs7qQ0Fzs/YwptoZUxoRDsqDGerEPyQUXW9FB5tSc6bVVMW8+ul3V//Cyz4Xm9sx6HE6PlBMgAKDuGcLPgwIAJpfjMNIqtF9Hlx4AhSrAuQOAC/3irresjOeC36i3Yvf38alAqQS+vzcojfi+zV4qP/LMzid/Hq8G/F7lEttigtbLzE7Gmd0t2xDbMkRA8MpgpFX0ud0Y6/Tk9AADPjdcPheOMqlLyfiLoGQTyDNabAEnNu8HGqXcCvHszq0cf6+v+YKyvhEjbe2Yj26LLYFnO6ff2yIyvkFpLFgxyoULO7kcR7dsE43eoqbnZL6mqkLwYCQhgkQ0wSdjD+ulqp9/aGjMEghMmtkZnZ/d+T1Ctv+sr4AzU7TH6zFLdfrZWZ7fI5znK6BY48bLflODveh5Pm8/f6l4HU+9LrNWlkRPkD5kgaGpKmRFEXatLEHdM3J8fMxIM/tDdI8+twmCIAiCIIirw18Je6UB4q4rQAAAAABJRU5ErkJggg=="
+
 // The bake has no plane offsets, so planes stay unshifted.
 /datum/controller/subsystem/mapping/demir_preview/New()
 	SSmapping = src
@@ -70,9 +74,17 @@
 	var/show_weeds = FALSE
 	var/power_all = TRUE
 	var/show_platforms = FALSE
+	var/image/hull
+	var/image/tough
+	var/image/dense
+	var/image/turf
 
 	New()
 		..()
+		hull = image(demir_embed_icon(DEMIR_WALL_LABELS_DMI), "hull")
+		tough = image(demir_embed_icon(DEMIR_WALL_LABELS_DMI), "tough")
+		dense = image(demir_embed_icon(DEMIR_WALL_LABELS_DMI), "dense")
+		turf = image(demir_embed_icon(DEMIR_WALL_LABELS_DMI), "turf")
 		if(!GLOB)
 			GLOB = new /datum/controller/global_vars/demir_preview
 
@@ -354,6 +366,25 @@
 
 /atom/proc/demir_bake_appearance()
 	demir_bake_smoothing()
+
+/turf/closed/demir_bake_appearance()
+	var/mapped_state = icon_state
+	. = ..()
+	if(icon_state == mapped_state)
+		return
+
+	var/datum/demir/tgmc/profile = demir_profile()
+
+    // I really hope you keep a standard way of naming icon states TGMC...
+	switch(mapped_state)
+		if("wall-invincible")
+			overlays += profile.hull
+		if("wall-reinforced")
+			overlays += profile.tough
+		if("wall-dense")
+			overlays += profile.dense
+		if("wall-display")
+			overlays += profile.turf
 
 // Landmarks and mapping helpers are invisible in game. Draw them unlit and on top so they stay readable in dark areas.
 /atom/proc/demir_draw_unlit_on_top()
@@ -788,5 +819,6 @@
 #undef DEMIR_GROUP_POWER
 #undef DEMIR_GROUP_PLATFORMS
 #undef DEMIR_GROUP_UNDERFLOOR
+#undef DEMIR_WALL_LABELS_DMI
 
 #endif
