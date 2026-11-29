@@ -13,6 +13,7 @@ pub enum IconError {
     MissingMetadata,
     Metadata(MetadataError),
     Decode(String),
+    Base64(base64::DecodeError),
 }
 
 impl std::fmt::Display for IconError {
@@ -22,6 +23,7 @@ impl std::fmt::Display for IconError {
             Self::MissingMetadata => write!(f, "png has no dmi metadata"),
             Self::Metadata(e) => write!(f, "{e}"),
             Self::Decode(e) => write!(f, "png decode failed: {e}"),
+            Self::Base64(e) => write!(f, "base64 decode failed: {e}"),
         }
     }
 }
@@ -37,6 +39,12 @@ impl From<std::io::Error> for IconError {
 impl From<MetadataError> for IconError {
     fn from(e: MetadataError) -> Self {
         Self::Metadata(e)
+    }
+}
+
+impl From<base64::DecodeError> for IconError {
+    fn from(e: base64::DecodeError) -> Self {
+        Self::Base64(e)
     }
 }
 

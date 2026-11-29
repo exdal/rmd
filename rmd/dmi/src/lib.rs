@@ -9,6 +9,7 @@ use std::{
     sync::Arc,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use png::{ColorType, Decoder, Limits, OutputInfo, Reader, Transformations};
 
 use crate::{error::IconError, metadata::Metadata};
@@ -87,6 +88,16 @@ impl IconFile {
             sheet_width,
             sheet_height,
         })
+    }
+
+    pub fn decode_embedded(name: String, base64: &str) -> Result<IconInfo, IconError> {
+        let compact = base64
+            .bytes()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .collect::<Vec<_>>();
+        let bytes = Arc::from(STANDARD.decode(compact)?);
+
+        Self::load_info_source(IconSource::Embedded { name, bytes })
     }
 
     pub fn cell_count(&self) -> usize {
@@ -205,9 +216,10 @@ fn to_rgba8(info: &OutputInfo, buffer: Vec<u8>) -> Result<Vec<u8>, IconError> {
 mod tests {
     use std::io::Cursor;
 
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use png::{BitDepth, ColorType, Encoder};
 
-    use crate::{IconError, metadata::Dir, read_description, read_icon};
+    use crate::{IconError, IconFile, IconSource, metadata::Dir, read_description, read_icon};
 
     const DESCRIPTION: &str = "# BEGIN DMI\nversion = 4.0\n\twidth = 2\n\theight = 2\nstate = \"chair\"\n\tdirs = \
                                1\n\tframes = 1\n# END DMI\n";
@@ -321,5 +333,22 @@ mod tests {
         let (metadata, reader) = read_description(Cursor::new(bytes)).expect("metadata");
         assert_eq!(full, metadata);
         assert_eq!((reader.info().width, reader.info().height), (2, 2));
+    }
+
+    #[test]
+    fn embedded_icon_ignores_line_breaks() {
+        let bytes = encode(ColorType::Rgba, BitDepth::Eight, &[0; 16], Some(DESCRIPTION));
+        let text = STANDARD.encode(&bytes);
+        let (head, tail) = text.split_at(text.len() / 2);
+
+        let info = IconFile::decode_embedded(String::from("marker"), &format!("{head}\n\t{tail}")).expect("decode");
+        assert_eq!(info.metadata.states[0].name, "chair");
+        assert_eq!(
+            info.source,
+            IconSource::Embedded {
+                name: String::from("marker"),
+                bytes: bytes.into()
+            }
+        );
     }
 }
