@@ -16,7 +16,7 @@ Rapid Mapping Device (rmd) is a map editor for Space Station 13 that can run DM 
 
 ## Start editing
 
-Download the editor for Windows, Linux, or macOS (Apple Silicon) from [Releases](https://github.com/exdal/rmd/releases). Start it, open your `.dme` from the welcome page, and then open a `.dmm` map.
+Download the editor for Windows, Linux, or macOS (Apple Silicon) from [Releases](https://github.com/exdal/rmd/releases). Start it, open your `.dme` from the welcome page, and then open a `.dmm` map. To open several at once, Ctrl+click or Shift+click maps on the welcome page and choose "Open N maps". Ctrl+A selects every map matching the filter, and Escape clears the selection.
 
 <details>
 <summary>macOS setup (Apple Silicon)</summary>

@@ -65,6 +65,7 @@ pub(crate) mod dialog;
 pub(crate) mod fixtures;
 mod menu;
 pub(crate) mod welcome;
+mod welcome_selection;
 
 use self::{
     command_palette::CommandPalette,
@@ -267,6 +268,7 @@ pub struct UiState {
     pub(crate) show_welcome: bool,
     pub(crate) welcome_map_filter: String,
     pub(crate) welcome_maps_expanded: bool,
+    pub(crate) welcome_map_selection: welcome_selection::MapSelection,
     pub(crate) open_error: Option<String>,
     pub(crate) load_window: WindowKey,
     pub(crate) load_notice: Option<LoadNotice>,
@@ -353,6 +355,7 @@ impl UiState {
             show_welcome: true,
             welcome_map_filter: String::new(),
             welcome_maps_expanded: false,
+            welcome_map_selection: welcome_selection::MapSelection::default(),
             open_error: None,
             load_window,
             load_notice: None,

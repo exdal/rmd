@@ -3,7 +3,7 @@ use std::{
     sync::atomic::Ordering,
 };
 
-use dear_imgui_rs::{StyleColor, Ui};
+use dear_imgui_rs::{Key, StyleColor, Ui};
 use ui::{
     icons::materialdesignicons::{ICON_ALERT, ICON_ALERT_CIRCLE, ICON_CLOSE_THICK, ICON_WEB},
     widgets::{dpi, focus_window_on_hover},
@@ -12,6 +12,7 @@ use ui::{
 use super::{
     CloseFocus, OpenRequest, SAVE_ERROR_COLOR, UiState,
     about::{draw_app_title, draw_build_info},
+    welcome_selection::MapSelection,
 };
 use crate::coop::panel::shared_maps;
 use crate::{
@@ -35,6 +36,10 @@ const WELCOME_MIN_INDENT: f32 = 24.0;
 const WELCOME_MAP_PREVIEW: usize = 10;
 
 const UPDATE_AVAILABLE_COLOR: [f32; 4] = [0.3, 0.68, 0.36, 1.0];
+
+const SELECT_HINT: &str = "Ctrl+click to select, Shift+click for a range";
+
+const SELECTION_TOOLTIP_LIMIT: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ForgetRequest {
@@ -122,14 +127,34 @@ fn draw_welcome_subtitle(ui: &Ui, update: Option<&UpdateCheck>, out: &mut Welcom
     ui.text_disabled("A map editor for Space Station 13");
 }
 
-fn draw_recent_entry(ui: &Ui, label: &str, id: &str, share: Option<&str>, forget: bool) -> RecentEntry {
+/// `selected` is `None` for entries that cannot be multi-selected, like codebases
+fn draw_recent_entry(
+    ui: &Ui, label: &str, id: &str, share: Option<&str>, forget: bool, selected: Option<bool>,
+) -> RecentEntry {
     let spacing = ui.clone_style().item_spacing()[0];
+    if selected == Some(true) {
+        let min = ui.cursor_screen_pos();
+        let size = ui.calc_text_size(label);
+        ui.get_window_draw_list()
+            .add_rect(
+                min,
+                [min[0] + size[0], min[1] + size[1]],
+                ui.style_color(StyleColor::Header),
+            )
+            .filled(true)
+            .build();
+    }
+
     let mut entry = RecentEntry {
         open: ui.text_link(format!("{label}##{id}")),
         ..RecentEntry::default()
     };
 
     let mut hovered = ui.is_item_hovered();
+    if hovered && selected.is_some() {
+        ui.tooltip_text(SELECT_HINT);
+    }
+
     let height = ui.item_rect_size()[1];
     let buttons = [
         share.map(|tooltip| (ICON_WEB, "share", tooltip, &mut entry.share)),
@@ -205,6 +230,7 @@ impl UiState {
         let central_node = &mut self.central_node;
         let map_filter = &mut self.welcome_map_filter;
         let maps_expanded = &mut self.welcome_maps_expanded;
+        let selection = &mut self.welcome_map_selection;
         let diagnostics = &mut self.diagnostics;
         let codebase = session.environment_path();
         let update = settings.check_for_updates.then_some(&self.update_check);
@@ -225,6 +251,11 @@ impl UiState {
             let indent = ((ui.content_region_avail()[0] - WELCOME_CONTENT_WIDTH * scale) / 2.0).max(min_indent);
             ui.dummy([0.0, min_indent]);
             ui.indent_by(indent);
+
+            selection.follow_codebase(codebase);
+            if !selection.is_empty() && keys_enabled(ui) && ui.is_key_pressed(Key::Escape) {
+                selection.clear();
+            }
 
             draw_welcome_title(ui, codebase, update, out);
 
@@ -247,14 +278,16 @@ impl UiState {
                     if ui.text_link("Open map...") {
                         out.open = Some(OpenRequest::PickMap);
                     }
+                    draw_selection_actions(ui, base, selection, out);
 
-                    draw_recent_maps(ui, session, settings, codebase, base, min_indent, out);
+                    ui.dummy([0.0, min_indent]);
+                    draw_recent_maps(ui, session, settings, codebase, base, selection, out);
 
                     draw_shared_maps(ui, session, base, min_indent, out);
 
                     draw_map_filter(ui, session, min_indent, scale, map_filter);
 
-                    draw_map_list(ui, session, base, map_filter, maps_expanded, out);
+                    draw_map_list(ui, session, base, map_filter, maps_expanded, selection, out);
                 },
             }
         });
@@ -313,6 +346,7 @@ fn draw_recent_codebases(ui: &Ui, settings: &Settings, min_indent: f32, out: &mu
             &format!("codebase-{index}"),
             None,
             true,
+            None,
         );
         if entry.open {
             out.open = Some(OpenRequest::Codebase(recent.clone()));
@@ -323,24 +357,72 @@ fn draw_recent_codebases(ui: &Ui, settings: &Settings, min_indent: f32, out: &mu
     }
 }
 
+// typing in the filter box must keep Escape and Ctrl+A for itself
+fn keys_enabled(ui: &Ui) -> bool {
+    ui.is_window_focused() && !ui.io().want_text_input()
+}
+
+fn draw_selection_actions(ui: &Ui, base: &Path, selection: &mut MapSelection, out: &mut WelcomeOutput) {
+    let count = selection.paths().len();
+    if count == 0 {
+        return;
+    }
+
+    let noun = if count == 1 { "map" } else { "maps" };
+    let open = ui.text_link(format!("Open {count} {noun}"));
+    if ui.is_item_hovered() {
+        let mut tooltip: Vec<String> = selection
+            .paths()
+            .iter()
+            .take(SELECTION_TOOLTIP_LIMIT)
+            .map(|path| codebase_relative(base, path))
+            .collect();
+        if count > SELECTION_TOOLTIP_LIMIT {
+            tooltip.push(format!("...and {} more", count - SELECTION_TOOLTIP_LIMIT));
+        }
+
+        ui.tooltip_text(tooltip.join("\n"));
+    }
+    ui.same_line();
+    let clear = ui.text_link("Clear");
+
+    if open {
+        out.open = Some(OpenRequest::Maps(selection.paths().to_vec()));
+    }
+    if open || clear {
+        selection.clear();
+    }
+}
+
+fn open_or_select(ui: &Ui, selection: &mut MapSelection, list: &[&Path], map: &Path, out: &mut WelcomeOutput) {
+    let io = ui.io();
+    if io.key_shift() {
+        selection.extend_to(list, map);
+    } else if io.key_ctrl() {
+        selection.toggle(map);
+    } else {
+        out.open = Some(OpenRequest::Map(map.to_path_buf()));
+    }
+}
+
 fn draw_recent_maps(
-    ui: &Ui, session: &Session, settings: &Settings, codebase: &Path, base: &Path, min_indent: f32,
+    ui: &Ui, session: &Session, settings: &Settings, codebase: &Path, base: &Path, selection: &mut MapSelection,
     out: &mut WelcomeOutput,
 ) {
-    ui.dummy([0.0, min_indent]);
     ui.text("Recent maps");
-    let mut empty = true;
-    for (index, recent) in settings.recent_maps_for(codebase).enumerate() {
-        empty = false;
+    let recents: Vec<_> = settings.recent_maps_for(codebase).collect();
+    let paths: Vec<&Path> = recents.iter().map(|recent| recent.map.as_path()).collect();
+    for (index, recent) in recents.iter().enumerate() {
         let entry = draw_recent_entry(
             ui,
             &codebase_relative(base, &recent.map),
             &format!("recent-{index}"),
             share_tooltip(session, &recent.map),
             true,
+            Some(selection.contains(&recent.map)),
         );
         if entry.open {
-            out.open = Some(OpenRequest::Map(recent.map.clone()));
+            open_or_select(ui, selection, &paths, &recent.map, out);
         }
 
         if entry.share {
@@ -352,7 +434,7 @@ fn draw_recent_maps(
         }
     }
 
-    if empty {
+    if recents.is_empty() {
         ui.text_disabled("No recent maps in this codebase");
     }
 }
@@ -384,7 +466,8 @@ fn draw_map_filter(ui: &Ui, session: &Session, min_indent: f32, scale: f32, map_
 }
 
 fn draw_map_list(
-    ui: &Ui, session: &Session, base: &Path, map_filter: &str, maps_expanded: &mut bool, out: &mut WelcomeOutput,
+    ui: &Ui, session: &Session, base: &Path, map_filter: &str, maps_expanded: &mut bool, selection: &mut MapSelection,
+    out: &mut WelcomeOutput,
 ) {
     let maps = build_maps(session);
     let matching = rank_paths(&maps, &Query::parse(map_filter));
@@ -394,6 +477,17 @@ fn draw_map_list(
         WELCOME_MAP_PREVIEW
     };
 
+    // Ctrl+A takes every match, even the ones still behind "Show more"
+    if keys_enabled(ui) && ui.io().key_ctrl() && ui.is_key_pressed(Key::A) {
+        let all: Vec<&Path> = matching.iter().map(|&index| maps[index].path.as_path()).collect();
+        selection.select_all(&all);
+    }
+
+    let visible: Vec<&Path> = matching
+        .iter()
+        .take(limit)
+        .map(|&index| maps[index].path.as_path())
+        .collect();
     let mut shown = 0;
     for &index in matching.iter().take(limit) {
         let map = &maps[index].path;
@@ -404,9 +498,10 @@ fn draw_map_list(
             &format!("map-{index}"),
             share_tooltip(session, map),
             false,
+            Some(selection.contains(map)),
         );
         if entry.open {
-            out.open = Some(OpenRequest::Map(map.clone()));
+            open_or_select(ui, selection, &visible, map, out);
         }
 
         if entry.share {
