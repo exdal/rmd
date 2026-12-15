@@ -327,8 +327,7 @@ pub(super) fn inspector_variables(
                 if excluded.contains(name)
                     || overridden.contains(name)
                     || modifiers.is_const
-                    || modifiers.is_global
-                    || modifiers.is_static
+                    || modifiers.is_shared()
                     || modifiers.is_tmp
                 {
                     continue;

@@ -1824,7 +1824,7 @@ impl Evaluator<'_> {
                 declaration
                     .vars
                     .iter()
-                    .filter(|(_, variable)| !(variable.modifiers.is_global || variable.modifiers.is_static))
+                    .filter(|(_, variable)| !variable.modifiers.is_shared())
                     .map(|(name, _)| name.clone()),
             );
         }

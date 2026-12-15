@@ -308,7 +308,7 @@ impl Evaluator<'_> {
         };
 
         let modifiers = variable.modifiers;
-        !(modifiers.is_global || modifiers.is_static || modifiers.is_const || modifiers.is_tmp)
+        !(modifiers.is_shared() || modifiers.is_const || modifiers.is_tmp)
     }
 
     /// https://ref.dm-lang.org/proc/nameof

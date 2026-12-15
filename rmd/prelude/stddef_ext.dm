@@ -585,7 +585,7 @@
 /proc/alert(Usr,Message,Title,Button1,Button2,Button3)
 	set __demir_intrin = "Alert"
 
-/proc/alist(A,B,C)
+/proc/alist(A,B,C) as /alist
 	set __demir_intrin = "Alist"
 
 /proc/animate(Object,time,loop,easing,flags,delay)
@@ -705,10 +705,10 @@
 /proc/file2text(File)
 	set __demir_intrin = "File2text"
 
-/proc/file(Path)
+/proc/file(Path) as file
 	set __demir_intrin = "File"
 
-/proc/filter(type)
+/proc/filter(type) as /dm_filter
 	set __demir_intrin = "Filter"
 
 /proc/findlasttext_char(Haystack,Needle,Start=0,End=1)
@@ -777,7 +777,7 @@
 /proc/get_step_towards(Ref,Trg)
 	set __demir_intrin = "GetStepTowards"
 
-/proc/generator(type,A,B,rand)
+/proc/generator(type,A,B,rand) as /generator
 	set __demir_intrin = "Generator"
 
 /proc/gradient(Gradient,index,space=COLORSPACE_RGB)
@@ -795,7 +795,7 @@
 /proc/html_encode(PlainText)
 	set __demir_intrin = "HtmlEncode"
 
-/proc/icon(icon,icon_state,dir,frame,moving)
+/proc/icon(icon,icon_state,dir,frame,moving) as /icon
 	set __demir_intrin = "Icon"
 
 /proc/icon_states(Icon,mode=0)
@@ -900,7 +900,7 @@
 /proc/lowertext(T)
 	set __demir_intrin = "Lowertext"
 
-/proc/matrix(a,b,c,d,e,f)
+/proc/matrix(a,b,c,d,e,f) as /matrix
 	set __demir_intrin = "Matrix"
 
 /proc/max(A,B,C)
@@ -918,7 +918,7 @@
 /proc/mutable_appearance(appearance,key)
 	set __demir_intrin = "MutableAppearance"
 
-/proc/newlist(A,B,C)
+/proc/newlist(A,B,C) as /list
 	set __demir_intrin = "Newlist"
 
 /proc/noise_hash(param1)
@@ -1032,7 +1032,7 @@
 /proc/sorttext(T1,T2)
 	set __demir_intrin = "Sorttext"
 
-/proc/sound(file,repeat=0,wait,channel,volume)
+/proc/sound(file,repeat=0,wait,channel,volume) as /sound
 	set __demir_intrin = "Sound"
 
 /proc/spantext_char(Haystack,Needles,Start=1)
@@ -1140,7 +1140,7 @@
 /proc/values_sum(Alist)
 	set __demir_intrin = "ValuesSum"
 
-/proc/vector(x,y,z)
+/proc/vector(x,y,z) as /vector
 	set __demir_intrin = "Vector"
 
 /proc/view(Dist=5,Center=usr)

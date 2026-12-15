@@ -233,7 +233,7 @@ impl ObjectTree {
         let mut next = 0;
         for decl in self.types.iter_mut().filter(|decl| decl.id != TypeId::ROOT) {
             for var in decl.vars.values_mut() {
-                if var.modifiers.is_static || var.modifiers.is_global {
+                if var.modifiers.is_shared() {
                     var.shared = Some(SharedVarId(next));
                     next += 1;
                 }

@@ -4,7 +4,7 @@ mod walk;
 
 use base::{
     path::{PathFlags, TreePath},
-    types::{Identifier, InputType, TypeSpec, Value},
+    types::{Identifier, InputType, TypeSpec, Value, VarModifiers},
     vars::{self, NAME},
 };
 use std::str::FromStr;
@@ -33,6 +33,19 @@ struct VarFacts {
     annotation: Option<TypeSpec>,
     /// `var/x = TRUE`
     initializer_type: Option<VarTypeKind>,
+    /// `var/x = list()`
+    builds_object: bool,
+}
+
+impl VarFacts {
+    /// `v = 1` above `var/v = 2`
+    fn overrides_declaration_below(&self, modifiers: VarModifiers, declaration_builds_object: bool) -> bool {
+        if modifiers.is_const {
+            return false;
+        }
+
+        self.builds_object || !(modifiers.is_shared() || declaration_builds_object)
+    }
 }
 
 impl<'a> Analyzer<'a> {
@@ -206,6 +219,7 @@ impl<'a> Analyzer<'a> {
                     None if sized => Value::Unevaluated,
                     None => Value::Null,
                 };
+                let builds_object = sized || initializer.is_some_and(|expr| builds_object(self.ast, &self.tree, expr));
                 let Some(decl) = self.tree.get_mut(id) else {
                     return;
                 };
@@ -217,9 +231,13 @@ impl<'a> Analyzer<'a> {
                 }
 
                 let key = (id, name.clone());
-
-                // `v = 1` above `var/v = 2` still overrides it
-                if declares && let Some(overridden) = decl.vars.get_mut(&name).filter(|var| !var.declared) {
+                if declares
+                    && let Some(overridden) = decl.vars.get_mut(&name).filter(|var| !var.declared)
+                    && self
+                        .var_facts
+                        .get(&key)
+                        .is_some_and(|facts| facts.overrides_declaration_below(modifiers, builds_object))
+                {
                     overridden.declared = true;
                     overridden.declared_type = declared_type;
                     overridden.modifiers = modifiers;
@@ -239,6 +257,7 @@ impl<'a> Analyzer<'a> {
                     VarFacts {
                         annotation,
                         initializer_type,
+                        builds_object,
                     },
                 );
 
@@ -318,6 +337,7 @@ impl<'a> Analyzer<'a> {
                 let inherited = self.tree.var_inherited(id, name).cloned();
                 let declared_type = inherited.as_ref().and_then(|var| var.declared_type.clone());
                 let modifiers = inherited.as_ref().map(|var| var.modifiers).unwrap_or_default();
+                let builds_object = builds_object(self.ast, &self.tree, *value);
 
                 let Some(decl) = self.tree.get_mut(id) else {
                     return;
@@ -325,7 +345,9 @@ impl<'a> Analyzer<'a> {
 
                 let is_already_declared = decl.vars.get(name).is_some_and(|var| var.declared);
                 let initializer_type = initializer_type(self.ast, *value, &folded);
-                self.var_facts.entry((id, name.clone())).or_default().initializer_type = initializer_type;
+                let facts = self.var_facts.entry((id, name.clone())).or_default();
+                facts.initializer_type = initializer_type;
+                facts.builds_object = builds_object;
 
                 decl.vars.insert(
                     name.clone(),
@@ -454,6 +476,25 @@ fn initializer_type(ast: &AST, expr: ExpressionId, value: &Value) -> Option<VarT
     }
 
     value_kind(value)
+}
+
+/// byond runs these after it sets the constants
+fn builds_object(ast: &AST, tree: &ObjectTree, expr: ExpressionId) -> bool {
+    match ast.get_expr(expr) {
+        Some(Expression::List(_) | Expression::New { .. }) => true,
+        Some(Expression::Grouped(inner)) => builds_object(ast, tree, *inner),
+        // `/proc/matrix() as /matrix`
+        Some(Expression::Call { callee, .. }) => {
+            let Some(Expression::Identifier(name)) = ast.get_expr(*callee) else {
+                return false;
+            };
+
+            tree.proc_inherited(TypeId::ROOT, name)
+                .and_then(|proc| proc.return_type.as_ref())
+                .is_some_and(|ty| ty.path.is_some() || ty.flags.contains(InputType::FILE))
+        },
+        _ => false,
+    }
 }
 
 fn is_boolean_literal(ast: &AST, expr: ExpressionId) -> bool {

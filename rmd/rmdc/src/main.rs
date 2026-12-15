@@ -1013,7 +1013,20 @@ mod tests {
 
         assert_eq!(
             evaluate_file(&path).expect("evaluate early overrides"),
-            ["early", "early", "early", "late", "early"]
+            [
+                "early",
+                "early",
+                "early",
+                "late",
+                "early",
+                "declaration",
+                "declaration",
+                "declaration",
+                "early",
+                "2",
+                "declaration",
+                "declaration",
+            ]
         );
     }
 

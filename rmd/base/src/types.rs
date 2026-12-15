@@ -77,6 +77,13 @@ pub struct VarModifiers {
     pub is_tmp: bool,
 }
 
+impl VarModifiers {
+    /// `var/static` and `var/global` are the same thing (IN OUR COMPILER for the nerds out here)
+    pub fn is_shared(&self) -> bool {
+        self.is_static || self.is_global
+    }
+}
+
 /// A constant-folded DM value.
 ///
 /// The editor only ever needs the constant subset - `icon`, `icon_state`, `dir`, `pixel_x`, `name`
