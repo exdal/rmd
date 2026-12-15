@@ -25,6 +25,9 @@ A type that Rust code needs to find carries `__demir_intrin = "Name"` in its bod
 collects those into the `IntrinsicType` enum, and `ObjectTree::intrinsic_type` returns the marked
 type. To mark a type from `stddef.dm`, reopen it in `stddef_ext.dm`.
 
+A top level type is a `/datum` by default. The exceptions are found by their markers, see
+`ObjectTree::is_special_type`.
+
 A global proc that builds a value, such as `matrix()`, is named after it with a `Ctor` prefix:
 `CtorMatrix` is the proc and `Matrix` is the type. Please respect this rule, shit goes nuts.
 

@@ -1366,10 +1366,8 @@ impl Evaluator<'_> {
     /// channel: 0 for any available channel, 1-1024 for specific channel (non-MIDI only)
     /// volume: 100 for full volume (default), 0 for none, or any value in between
     /// This is used to play a sound file.
-    pub(crate) fn sound(
-        &mut self, params: &[Identifier], args: Vec<(Option<Identifier>, GenericValue)>,
-    ) -> Result<GenericValue> {
-        self.construct(IntrinsicType::Sound, params, None, args)
+    pub(crate) fn sound(&mut self, args: Vec<(Option<Identifier>, GenericValue)>) -> Result<GenericValue> {
+        self.construct_intrinsic(IntrinsicType::Sound, args)
     }
 
     /// https://ref.dm-lang.org/proc/matrix

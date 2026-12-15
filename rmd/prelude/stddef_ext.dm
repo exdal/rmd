@@ -8,8 +8,6 @@
 // Atom types
 
 /atom
-	parent_type = /datum
-
 	var/name = null
 	var/text = null
 	var/desc = null
@@ -129,9 +127,6 @@
 	proc/Exit(atom/movable/O, atom/newloc)
 		return TRUE
 
-	New(loc)
-		..()
-
 /atom/movable
 	var/screen_loc
 	var/animate_movement = FORWARD_STEPS
@@ -187,7 +182,6 @@
 
 /image
 	__demir_intrin = "Image"
-	parent_type = /datum
 	var/alpha = 255
 	var/appearance
 	var/appearance_flags = 0
@@ -213,7 +207,7 @@
 	var/mouse_drop_pointer = 1
 	var/mouse_drop_zone = FALSE
 	var/mouse_opacity = 1
-	var/name = "image"
+	var/name = null
 	var/opacity = FALSE
 	var/list/overlays = null
 	var/override = 0
@@ -243,9 +237,6 @@
 	var/icon_state
 	var/atom/loc
 
-	New(icon, loc, icon_state, layer, dir, pixel_x, pixel_y)
-		set __demir_intrin = "ImageNew"
-
 /mutable_appearance
 	__demir_intrin = "MutableAppearance"
 	parent_type = /image
@@ -254,6 +245,7 @@
 // Client
 
 /client
+	__demir_intrin = "Client"
 	var/list/verbs = null
 	var/list/screen = null
 	var/list/images = null
@@ -411,6 +403,8 @@
 // Savefiles
 
 /savefile
+	__demir_intrin = "Savefile"
+	var/byond_version = 0
 	var/cd
 	var/list/dir
 	var/eof
@@ -437,6 +431,7 @@
 // Geometry
 
 /vector
+	__demir_intrin = "Vector"
 	var/len
 	var/size
 	var/x = 0
@@ -462,6 +457,7 @@
 		set __demir_intrin = "VectorTurn"
 
 /pixloc
+	__demir_intrin = "Pixloc"
 	var/turf/loc
 	var/step_x
 	var/step_y
@@ -471,6 +467,11 @@
 
 	proc/New(x, y, z)
 		set __demir_intrin = "PixlocNew"
+
+// Procs
+
+/callee
+	__demir_intrin = "Callee"
 
 // World
 
@@ -820,7 +821,7 @@
 /proc/icon_states(Icon,mode=0)
 	set __demir_intrin = "IconStates"
 
-/proc/image(icon,loc,icon_state,layer,dir,pixel_x,pixel_y,pixel_w,pixel_z)
+/proc/image(icon,loc,icon_state,layer,dir,pixel_x,pixel_y,pixel_z,pixel_w)
 	set __demir_intrin = "CtorImage"
 
 /proc/isarea(Loc1,Loc2)

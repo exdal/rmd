@@ -16,7 +16,7 @@ use ast::{
     constant::fold,
     intrinsic::{INTRINSIC_MARKER, IntrinsicMarkerError, intrinsic_marker},
 };
-use objtree::{ObjectTree, ParamDecl, ProcDecl, ResolvedVarType, TypeDecl, TypeId, VarDecl, VarTypeKind};
+use objtree::{ObjectTree, ParamDecl, ProcDecl, ResolvedVarType, SEALED_TYPES, TypeId, VarDecl, VarTypeKind};
 use prelude::{Intrinsic, IntrinsicType};
 use rustc_hash::FxHashMap;
 
@@ -188,15 +188,33 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    /// only the prelude file that defines `/list` can put something under it
-    fn reject_list_member(&mut self, owner: &TreePath, name: Option<&Identifier>, location: Location) {
-        let list = sealed_type(&self.tree, owner)
-            .filter(|list| list.location.get().file != location.file)
-            .and_then(|list| list.path.name().cloned());
+    /// only the prelude file that defines a sealed type can put something under it
+    fn reject_member(
+        &mut self, sealed: impl IntoIterator<Item = IntrinsicType>, owner: &TreePath, name: Option<&Identifier>,
+        location: Location,
+    ) {
+        let sealed = sealed
+            .into_iter()
+            .find_map(|ty| self.tree.leading_type(owner, ty))
+            .filter(|sealed| sealed.location.get().file != location.file)
+            .and_then(|sealed| sealed.path.name().cloned());
 
-        if let (Some(list), Some(name)) = (list, name.cloned()) {
-            let kind = SemaErrorKind::ListDerivedType { list, name };
+        if let (Some(sealed), Some(name)) = (sealed, name.cloned()) {
+            let kind = SemaErrorKind::SealedDerivedType { sealed, name };
             self.errors.push(SemaError::new(kind, location));
+        }
+    }
+
+    fn reject_assignment(&mut self, owner: &TreePath, name: Option<&Identifier>, location: Location) {
+        // the only var of a sealed type that a codebase can set
+        let is_savefile_version = name.is_some_and(|name| name.as_str() == vars::BYOND_VERSION)
+            && self
+                .tree
+                .leading_type(owner, IntrinsicType::Savefile)
+                .is_some_and(|savefile| savefile.path.segments == owner.segments);
+
+        if !is_savefile_version {
+            self.reject_member(SEALED_TYPES, owner, name, location);
         }
     }
 
@@ -204,7 +222,9 @@ impl<'a> Analyzer<'a> {
         match declaration {
             Declaration::Type { path, body, location } => {
                 let full = prefix.concat(path);
-                self.reject_list_member(
+                // `/world` takes procs but no types
+                self.reject_member(
+                    SEALED_TYPES.into_iter().chain([IntrinsicType::World]),
                     &TreePath::new(full.declaration_owner().to_vec(), true),
                     full.name(),
                     *location,
@@ -227,14 +247,17 @@ impl<'a> Analyzer<'a> {
                 ..
             } => {
                 let owner = prefix.concat(&TreePath::new(path.declaration_owner().to_vec(), path.absolute));
-                self.reject_list_member(&owner, path.name(), *location);
+                let declares = path.flags.contains(PathFlags::IS_VAR);
+                match declares {
+                    true => self.reject_member(SEALED_TYPES, &owner, path.name(), *location),
+                    false => self.reject_assignment(&owner, path.name(), *location),
+                }
                 let id = self.tree.register(&owner, *location);
 
                 let Some(name) = path.name().cloned() else {
                     return;
                 };
 
-                let declares = path.flags.contains(PathFlags::IS_VAR);
                 let inherited = (!declares)
                     .then(|| self.tree.var_inherited(id, &name).cloned())
                     .flatten();
@@ -319,7 +342,7 @@ impl<'a> Analyzer<'a> {
                 location,
             } => {
                 let owner = prefix.concat(&TreePath::new(path.declaration_owner().to_vec(), path.absolute));
-                self.reject_list_member(&owner, path.name(), *location);
+                self.reject_member(SEALED_TYPES, &owner, path.name(), *location);
                 let id = self.tree.register(&owner, *location);
 
                 let Some(name) = path.name().cloned() else {
@@ -354,21 +377,22 @@ impl<'a> Analyzer<'a> {
             },
 
             Declaration::Override { name, value, location } => {
-                self.reject_list_member(prefix, Some(name), *location);
+                self.reject_assignment(prefix, Some(name), *location);
                 let id = self.tree.register(prefix, *location);
                 let folded = fold(self.ast, *value);
 
                 // `parent_type = /some/path`
                 if name.as_str() == vars::PARENT_TYPE {
-                    if let Value::Path(path) = &folded {
-                        if sealed_type(&self.tree, path).is_some() {
-                            let kind = SemaErrorKind::IllegalParentType(path.clone());
+                    match folded {
+                        Value::Path(path) if !self.tree.is_special_type(&path) => {
+                            if let Some(decl) = self.tree.get_mut(id) {
+                                decl.parent_type = Some(path);
+                            }
+                        },
+                        value => {
+                            let kind = SemaErrorKind::IllegalParentType(value);
                             self.errors.push(SemaError::new(kind, *location));
-                        }
-
-                        if let Some(decl) = self.tree.get_mut(id) {
-                            decl.parent_type = Some(path.clone());
-                        }
+                        },
                     }
 
                     return;
@@ -575,23 +599,9 @@ fn value_kind(value: &Value) -> Option<VarTypeKind> {
     }
 }
 
-/// the `/list` in `/list/mob`
-fn leading_type<'a>(tree: &'a ObjectTree, path: &TreePath, ty: IntrinsicType) -> Option<&'a TypeDecl> {
-    tree.get(tree.intrinsic_type(ty)?)
-        .filter(|decl| path.starts_with(&decl.path))
-}
-
 /// `var/list/mob/L` declares a list, rest of the path is type of its contents
 fn list_type(tree: &ObjectTree, path: &TreePath) -> Option<TypeId> {
-    leading_type(tree, path, IntrinsicType::List).map(|list| list.id)
-}
-
-/// BYOND has no types derived from these
-fn sealed_type<'a>(tree: &'a ObjectTree, path: &TreePath) -> Option<&'a TypeDecl> {
-    // I think this is all sealed types, maybe check OD?
-    [IntrinsicType::List, IntrinsicType::Alist]
-        .into_iter()
-        .find_map(|ty| leading_type(tree, path, ty))
+    tree.leading_type(path, IntrinsicType::List).map(|list| list.id)
 }
 
 fn resolve_path(tree: &ObjectTree, path: &TreePath) -> ResolvedVarType {
@@ -864,8 +874,8 @@ mod tests {
                 "11: Add: list derived types are not supported",
                 "13: foo: alist derived types are not supported",
                 "15: New: alist derived types are not supported",
-                "18: illegal parent_type '/list'",
-                "21: illegal parent_type '/alist'",
+                "18: illegal parent_type /list",
+                "21: illegal parent_type /alist",
             ]
         );
     }
@@ -959,6 +969,34 @@ mod tests {
                 ] if name == "Bogus"
             ),
             "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn sealed_types_cannot_be_extended() {
+        let prelude = fixture!("programs/types_outside_datum.dm");
+        let source = fixture!("programs/sealed_types_cannot_be_extended.dm");
+        let (_, errors) = analyze_files(&[prelude, source]);
+        let errors = errors
+            .iter()
+            .map(|error| format!("{}: {}", error.location.begin.line, error.kind))
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            errors,
+            [
+                "1: foo: savefile derived types are not supported",
+                "3: x: vector derived types are not supported",
+                "5: New: pixloc derived types are not supported",
+                "7: a: callee derived types are not supported",
+                "9: foo: world derived types are not supported",
+                "12: illegal parent_type /savefile",
+                "15: illegal parent_type /world",
+                "18: illegal parent_type /client/foo",
+                "21: illegal parent_type null",
+                "23: byond_version: savefile derived types are not supported",
+                "25: eof: savefile derived types are not supported",
+            ]
         );
     }
 

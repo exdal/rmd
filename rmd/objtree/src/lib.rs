@@ -8,6 +8,16 @@ use base::{
 use prelude::{Intrinsic, IntrinsicType};
 use std::collections::{HashMap, HashSet};
 
+/// nothing can be added to or derived from these
+pub const SEALED_TYPES: [IntrinsicType; 6] = [
+    IntrinsicType::List,
+    IntrinsicType::Alist,
+    IntrinsicType::Savefile,
+    IntrinsicType::Vector,
+    IntrinsicType::Pixloc,
+    IntrinsicType::Callee,
+];
+
 pub struct ObjectTree {
     types: Vec<TypeDecl>,
     /// Keyed by path segments
@@ -229,6 +239,20 @@ impl ObjectTree {
         self.intrinsic_types[ty as usize] = Some(id);
     }
 
+    /// the `/list` in `/list/mob`
+    pub fn leading_type(&self, path: &TreePath, ty: IntrinsicType) -> Option<&TypeDecl> {
+        self.get(self.intrinsic_type(ty)?)
+            .filter(|decl| path.starts_with(&decl.path))
+    }
+
+    /// `/list`, `/world` or `/client/foo`, which BYOND keeps apart from `/datum`
+    pub fn is_special_type(&self, path: &TreePath) -> bool {
+        SEALED_TYPES
+            .into_iter()
+            .chain([IntrinsicType::World, IntrinsicType::Client])
+            .any(|ty| self.leading_type(path, ty).is_some())
+    }
+
     pub fn builtins(&self) -> &Builtins {
         &self.builtins
     }
@@ -340,19 +364,20 @@ impl ObjectTree {
         *slot = Some(id);
     }
 
-    /// `parent_type = /some/path`
+    /// top level types are a `/datum` unless they set `parent_type = /some/path`
     pub fn resolve_parent_types(&mut self) {
+        let defaults = self
+            .types
+            .iter()
+            .filter(|decl| decl.parent == Some(TypeId::ROOT) && !self.is_special_type(&decl.path))
+            .filter_map(|decl| Some((decl.id, self.roots.datum?)));
         let overrides = self
             .types
             .iter()
-            .filter_map(|decl| decl.parent_type.clone().map(|path| (decl.id, path)))
-            .collect::<Vec<(TypeId, TreePath)>>();
+            .filter_map(|decl| Some((decl.id, self.id_of(decl.parent_type.as_ref()?)?)));
+        let parents = defaults.chain(overrides).collect::<Vec<_>>();
 
-        for (id, path) in overrides {
-            let Some(new_parent) = self.by_path.get(&path.segments).copied() else {
-                continue;
-            };
-
+        for (id, new_parent) in parents {
             // a `parent_type` that points back into the subtree would close a cycle
             if self.is_subtype_of(new_parent, id) {
                 continue;
@@ -436,7 +461,7 @@ impl ObjectTree {
 mod tests {
     use base::{location::Location, path::TreePath};
 
-    use crate::{ObjectTree, Roots, TypeId};
+    use crate::{IntrinsicType, ObjectTree, Roots, TypeId};
 
     #[test]
     fn registers_intermediate_types() {
@@ -483,6 +508,28 @@ mod tests {
         let roots = tree.roots();
         assert!(roots.area.is_some_and(|area| tree.is_subtype_of(fake, area)));
         assert!(roots.obj.is_some_and(|obj| !tree.is_subtype_of(fake, obj)));
+    }
+
+    #[test]
+    fn top_level_types_are_datums_by_default() {
+        let mut tree = ObjectTree::new();
+        let [datum, foo, bar, list, client] = ["/datum", "/foo", "/foo/bar", "/list", "/client"]
+            .map(|path| tree.register(&TreePath::parse(path), Location::default()));
+        tree.set_intrinsic_type(IntrinsicType::List, list);
+        tree.set_intrinsic_type(IntrinsicType::Client, client);
+
+        // a type that is below `/datum` can't become its parent
+        for (id, parent) in [(datum, "/foo"), (client, "/datum")] {
+            if let Some(decl) = tree.get_mut(id) {
+                decl.parent_type = Some(TreePath::parse(parent));
+            }
+        }
+
+        tree.resolve_parent_types();
+
+        assert_eq!(tree.descendants(datum), vec![datum, foo, bar, client]);
+        assert_eq!(tree.get(datum).and_then(|decl| decl.parent), Some(TypeId::ROOT));
+        assert_eq!(tree.get(list).and_then(|decl| decl.parent), Some(TypeId::ROOT));
     }
 
     /// `/obj/item { parent_type = /obj/item/sword }` would make `/obj/item` its own descendant.

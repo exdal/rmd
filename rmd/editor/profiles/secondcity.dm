@@ -214,8 +214,7 @@
 	icon_state = null
 	overlays = list()
 	for(var/atom/movable/spawned in owned_spawned)
-		var/image/preview = new
-		preview.appearance = spawned.appearance
+		var/image/preview = image(spawned)
 		overlays += preview
 
 // Low walls build their window in Initialize(). Build the windows of this wall and its neighbors
@@ -246,8 +245,7 @@
 	if(!owned_window)
 		return
 
-	var/image/preview = new
-	preview.appearance = owned_window.appearance
+	var/image/preview = image(owned_window)
 	// Appending to an obj's overlays in place exports nothing, so assign a new list.
 	var/list/new_overlays = list()
 	for(var/existing in overlays)
@@ -266,8 +264,7 @@
 	if(!wall_frill || !profile.show_frills)
 		return
 
-	var/image/preview = new
-	preview.appearance = wall_frill.appearance
+	var/image/preview = image(wall_frill)
 	preview.pixel_y += ICON_SIZE_Y
 	overlays += preview
 

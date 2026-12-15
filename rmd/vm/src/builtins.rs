@@ -1,7 +1,7 @@
 use base::{types::Identifier, vars};
 use codegen::opcode::Binary;
 
-use objtree::TypeId;
+use objtree::{ParamDecl, TypeId};
 
 use crate::{
     Fault, FaultKind, GenericValue, Intrinsic, IntrinsicType,
@@ -12,13 +12,13 @@ use crate::{
 
 type Result<T> = std::result::Result<T, Fault>;
 
-impl Evaluator<'_> {
+impl<'a> Evaluator<'a> {
     pub(crate) fn types_of(&mut self, args: Vec<GenericValue>, include_self: bool) -> Result<GenericValue> {
         let mut entries = Vec::new();
         for value in args {
             if let GenericValue::Path(path) = value
+                && !self.tree.is_special_type(&path)
                 && let Some(ty) = self.tree.id_of(&path)
-                && !self.is_list_type(ty)
             {
                 let descendants = self.tree.descendants(ty);
                 self.reserve(descendants.len())?;
@@ -37,13 +37,6 @@ impl Evaluator<'_> {
         self.list(entries)
     }
 
-    /// `typesof(/list)` is empty
-    fn is_list_type(&self, ty: TypeId) -> bool {
-        [IntrinsicType::List, IntrinsicType::Alist]
-            .into_iter()
-            .any(|list| self.tree.intrinsic_type(list) == Some(ty))
-    }
-
     pub(crate) fn is_root_type(&self, value: &GenericValue, root: Option<TypeId>) -> bool {
         value
             .object()
@@ -52,58 +45,133 @@ impl Evaluator<'_> {
     }
 
     pub(crate) fn alloc_intrinsic(&mut self, ty: IntrinsicType) -> Result<ObjectId> {
-        let id = self
-            .tree
+        let id = self.required_type(ty)?;
+
+        self.allocate(id)
+    }
+
+    /// `image()` is `new /image`
+    pub(crate) fn construct_intrinsic(
+        &mut self, ty: IntrinsicType, args: Vec<(Option<Identifier>, GenericValue)>,
+    ) -> Result<GenericValue> {
+        let id = self.required_type(ty)?;
+
+        self.construct_object(id, Vec::new(), args)
+    }
+
+    pub(crate) fn required_type(&self, ty: IntrinsicType) -> Result<TypeId> {
+        self.tree
             .intrinsic_type(ty)
-            .ok_or_else(|| self.fault(FaultKind::MissingVariable(ty.to_string())))?;
+            .ok_or_else(|| self.fault(FaultKind::MissingVariable(ty.to_string())))
+    }
+
+    pub(crate) fn allocate(&mut self, ty: TypeId) -> Result<ObjectId> {
         self.reserve(1)?;
 
         self.runtime
             .heap
-            .alloc_object(Object::new(id))
+            .alloc_object(Object::new(ty))
             .map_err(|kind| self.fault(kind))
     }
 
-    pub fn appearance_object(
-        &mut self, intrinsic: Intrinsic, target: Option<ObjectId>, params: &[Identifier],
-        args: Vec<(Option<Identifier>, GenericValue)>,
-    ) -> Result<GenericValue> {
-        let (ty, image) = match intrinsic {
-            Intrinsic::CtorImage | Intrinsic::ImageNew => (IntrinsicType::Image, true),
-            Intrinsic::CtorMutableAppearance => (IntrinsicType::MutableAppearance, false),
-            _ => return Err(self.fault(FaultKind::InvalidReference)),
+    /// BYOND fills an image from its arguments first, then `New()` gets them by position
+    pub(crate) fn fill_image(
+        &mut self, id: ObjectId, ty: TypeId, args: Vec<(Option<Identifier>, GenericValue)>,
+    ) -> Result<Vec<(Option<Identifier>, GenericValue)>> {
+        let params = self.image_params();
+        let args = self.image_arguments(params, args)?;
+        let is_mutable = self.is_mutable_appearance(ty);
+        // a second argument replaces the first one here, and the rest is ignored
+        let fields = match is_mutable {
+            true => args.get(1).or(args.first()).into_iter().cloned().collect(),
+            false => args.clone(),
         };
 
-        let id = match target {
-            Some(id) => id,
-            None => self.alloc_intrinsic(ty)?,
-        };
-
-        let mut positional = 0;
-        for (key, value) in args {
-            let key = if let Some(key) = key {
-                key
-            } else {
-                if positional == 1 && image && !matches!(value, GenericValue::Object(_) | GenericValue::Null) {
-                    positional += 1;
-                }
-
-                let key = params
-                    .get(positional)
-                    .cloned()
-                    .ok_or_else(|| self.fault(FaultKind::InvalidOperation("appearance arguments".into())))?;
-                positional += 1;
-                key
-            };
-
-            if key.as_str() == vars::ICON && matches!(value, GenericValue::Object(_)) && !self.is_icon_datum(&value) {
-                self.write_field(GenericValue::Object(id), self.tree.builtins().appearance.clone(), value)?;
-            } else {
-                self.write_field(GenericValue::Object(id), key, value)?;
-            }
+        // what a subtype sets on its own, such as `layer = 5`, doesn't count
+        let root = self.tree.intrinsic_type(IntrinsicType::MutableAppearance);
+        if let Some(root) = root.filter(|root| is_mutable && *root != ty) {
+            let plain = self.allocate(root)?;
+            self.copy_appearance(id, GenericValue::Object(plain), &[])?;
         }
 
-        Ok(GenericValue::Object(id))
+        for (param, value) in params.iter().zip(fields) {
+            let field = param.name.as_str();
+            let (field, value) = match (field, value) {
+                (_, GenericValue::Null) => continue,
+                (vars::ICON, value) if matches!(value, GenericValue::Resource(_)) || self.is_icon_datum(&value) => {
+                    (field, value)
+                },
+                (vars::ICON, GenericValue::Text(state)) => (vars::ICON_STATE, GenericValue::Text(state)),
+                (vars::ICON, value) => {
+                    if let Some(source) = self.appearance_source(value)? {
+                        self.copy_appearance(id, source, &[])?;
+                    }
+
+                    continue;
+                },
+                (vars::LOC, value) => (field, value),
+                (vars::ICON_STATE, GenericValue::Text(state)) => (field, GenericValue::Text(state)),
+                (vars::ICON_STATE, _) => (field, GenericValue::Null),
+                (vars::LAYER, value) => (field, value.num().unwrap_or_default().into()),
+                (_, value) => (field, value.num().unwrap_or_default().trunc().into()),
+            };
+
+            self.write_field(GenericValue::Object(id), field.into(), value)?;
+        }
+
+        Ok(args.into_iter().map(|value| (None, value)).collect())
+    }
+
+    /// `new /image` takes the same arguments as `image()`
+    fn image_params(&self) -> &'a [ParamDecl] {
+        self.tree
+            .proc_inherited(TypeId::ROOT, &"image".into())
+            .map(|proc| proc.params.as_slice())
+            .unwrap_or_default()
+    }
+
+    fn image_arguments(
+        &self, params: &[ParamDecl], args: Vec<(Option<Identifier>, GenericValue)>,
+    ) -> Result<Vec<GenericValue>> {
+        let (named, positional): (Vec<_>, Vec<_>) = args.into_iter().partition(|(name, _)| name.is_some());
+        let mut values = positional.into_iter().map(|(_, value)| value).collect::<Vec<_>>();
+
+        // `image(icon, "state")`
+        if let [first, GenericValue::Text(_), ..] = values.as_slice() {
+            values.insert(1, first.clone());
+        }
+
+        if !named.is_empty() && values.len() < params.len() {
+            values.resize(params.len(), GenericValue::Null);
+        }
+
+        for (name, value) in named.into_iter().filter_map(|(name, value)| Some((name?, value))) {
+            let index = params
+                .iter()
+                .position(|param| param.name == name)
+                .ok_or_else(|| self.fault(FaultKind::InvalidOperation(format!("bad arg name '{name}'"))))?;
+            values[index] = value;
+        }
+
+        Ok(values)
+    }
+
+    /// `image(src)` or `image(/obj/item)`
+    fn appearance_source(&mut self, value: GenericValue) -> Result<Option<GenericValue>> {
+        match value {
+            GenericValue::Object(id) => {
+                let ty = self.runtime.heap.object(id).map(|object| object.ty);
+
+                Ok(ty
+                    .filter(|ty| self.is_atom_or_image(*ty))
+                    .map(|_| GenericValue::Object(id)))
+            },
+            GenericValue::Path(path) => match self.tree.id_of(&path).filter(|ty| self.is_atom_or_image(*ty)) {
+                Some(ty) => self.allocate(ty).map(GenericValue::Object).map(Some),
+                None => Ok(None),
+            },
+            _ => Ok(None),
+        }
     }
 
     /// `image(icon('x.dmi'))` takes the icon, where `image(atom)` copies the atom's appearance

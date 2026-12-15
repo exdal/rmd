@@ -1,4 +1,8 @@
-use base::{location::Location, path::TreePath, types::Identifier};
+use base::{
+    location::Location,
+    path::TreePath,
+    types::{Identifier, Value},
+};
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -8,8 +12,8 @@ pub enum SemaErrorKind {
     DuplicateVar(Identifier),
     DuplicateProc(Identifier),
     UnknownParentType(TreePath),
-    IllegalParentType(TreePath),
-    ListDerivedType { list: Identifier, name: Identifier },
+    IllegalParentType(Value),
+    SealedDerivedType { sealed: Identifier, name: Identifier },
     CircularInheritance(TreePath),
     InvalidIntrinsic,
     UnknownIntrinsic(String),
@@ -27,8 +31,8 @@ impl std::fmt::Display for SemaErrorKind {
             Self::DuplicateVar(n) => write!(f, "var '{n}' is declared twice"),
             Self::DuplicateProc(n) => write!(f, "proc '{n}' is declared twice"),
             Self::UnknownParentType(p) => write!(f, "unknown parent_type '{p}'"),
-            Self::IllegalParentType(p) => write!(f, "illegal parent_type '{p}'"),
-            Self::ListDerivedType { list, name } => write!(f, "{name}: {list} derived types are not supported"),
+            Self::IllegalParentType(value) => write!(f, "illegal parent_type {value}"),
+            Self::SealedDerivedType { sealed, name } => write!(f, "{name}: {sealed} derived types are not supported"),
             Self::CircularInheritance(p) => write!(f, "circular inheritance at '{p}'"),
             Self::InvalidIntrinsic => write!(f, "intrinsic marker must be a text literal"),
             Self::UnknownIntrinsic(name) => write!(f, "intrinsic '{name}' is not declared by the prelude"),

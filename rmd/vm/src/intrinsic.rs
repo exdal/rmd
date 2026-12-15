@@ -1,6 +1,8 @@
 use base::types::Identifier;
 
-use crate::{ExternalAccess, FaultKind, GenericValue, Intrinsic, eval::Evaluator, text::Unit, value::Src};
+use crate::{
+    ExternalAccess, FaultKind, GenericValue, Intrinsic, IntrinsicType, eval::Evaluator, text::Unit, value::Src,
+};
 
 mod byond;
 mod demir;
@@ -196,10 +198,8 @@ impl Evaluator<'_> {
 
             Intrinsic::Sleep => Err(self.fault(FaultKind::Sleep)),
 
-            Intrinsic::CtorImage | Intrinsic::CtorMutableAppearance => {
-                self.appearance_object(intrinsic, None, params, args)
-            },
-            Intrinsic::ImageNew => self.appearance_object(intrinsic, src.object(), params, args),
+            Intrinsic::CtorImage => self.construct_intrinsic(IntrinsicType::Image, args),
+            Intrinsic::CtorMutableAppearance => self.construct_intrinsic(IntrinsicType::MutableAppearance, args),
             Intrinsic::Issaved => Ok(self.is_saved(&arg(0), &arg(1)).into()),
 
             Intrinsic::FcopyRsc => Ok(arg(0)),
@@ -315,7 +315,7 @@ impl Evaluator<'_> {
                 self.values_cut(intrinsic, &arg(0), &arg(1), arg(2).truthy())
             },
             Intrinsic::CtorIcon => self.icon(params, args),
-            Intrinsic::CtorSound => self.sound(params, args),
+            Intrinsic::CtorSound => self.sound(args),
             Intrinsic::CtorMatrix => self.dm_matrix(positional()),
             Intrinsic::CtorRegex => self.regex(&positional()),
 

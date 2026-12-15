@@ -99,6 +99,17 @@ impl<'a> Reachability<'a> {
         };
 
         let body = proc.body;
+        // these procs call `New()` on their own
+        let constructed = match proc.intrinsic {
+            Some(Intrinsic::CtorImage) => self.tree.intrinsic_type(IntrinsicType::Image),
+            Some(Intrinsic::CtorMutableAppearance) => self.tree.intrinsic_type(IntrinsicType::MutableAppearance),
+            Some(Intrinsic::CtorSound) => self.tree.intrinsic_type(IntrinsicType::Sound),
+            _ => None,
+        };
+        if let Some(ty) = constructed {
+            self.retain_inherited(ty, &Identifier::from("New"));
+        }
+
         self.collect_proc_references(proc_id)?;
 
         let module = self.module;

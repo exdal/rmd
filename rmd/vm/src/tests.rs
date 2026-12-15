@@ -3950,7 +3950,7 @@ fn appearance_arguments_follow_the_declared_signature() {
             fixture!("programs/appearance_arguments_follow_the_declared_signature.dm"),
             "test",
         ),
-        67.into()
+        76.into()
     );
 }
 
@@ -4113,6 +4113,57 @@ fn reading_lists_matches_byond() {
             FaultKind::InvalidOperation(reason.into()),
             "{name}"
         );
+    }
+}
+
+#[test]
+fn images_are_filled_before_new() {
+    let source = fixture!("programs/images_are_filled_before_new.dm");
+
+    for (name, expected) in [
+        ("constructors", "new4:a:5 = a:5, new3:b:-1 = b:-1, silent:c = c:-1"),
+        ("nulls", "new4:preset:7 = preset:7, new9:preset:7 = preset:7"),
+        ("state_second", "new4:a:5 = a:5, new9:b:6 = b:6"),
+        ("wrong_types", "new1:a:-1 = a:-1, new4::0 = :0"),
+        (
+            "copies",
+            "new1:source:4 = source:4, new1:source:4 = source:4, new3:b:4 = b:4",
+        ),
+        ("overrides", "new1:source:3 = source:3"),
+        (
+            "mutable",
+            "new1:source:4 = source:4, new2:source:4 = source:4, new3::-1 = :-1",
+        ),
+        ("mutable_defaults", "new0::-1 = :-1 1"),
+        ("location", "1 0"),
+        ("appearance", "own= source:4 1,1"),
+        (
+            "kept_direction",
+            "10 10s 41s 10 10s 41s 10 10s 41s 41s 41s 41s 10 10s 41s ",
+        ),
+    ] {
+        assert_eq!(run(source, name), expected.into(), "{name}");
+    }
+
+    let (tree, module) = compile(source);
+    assert_eq!(
+        fault(&tree, &module, "unknown_argument"),
+        FaultKind::InvalidOperation("bad arg name 'bogus'".into())
+    );
+}
+
+#[test]
+fn top_level_types_are_datums() {
+    let source = fixture!("programs/top_level_types_are_datums.dm");
+
+    for (name, expected) in [
+        ("parents", "1 /datum /foo 1 1"),
+        ("inherited", "foo datum, 5 6, hello /foo, hello /matrix 5"),
+        ("atoms", "/datum datum 5 hello /obj 1, /datum datum 5 hello /image 1"),
+        ("outside", "0 0 0 1"),
+        ("types", "2 0"),
+    ] {
+        assert_eq!(run(source, name), expected.into(), "{name}");
     }
 }
 

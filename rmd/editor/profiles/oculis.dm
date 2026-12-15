@@ -223,8 +223,7 @@
 	icon_state = null
 	overlays = list()
 	for(var/atom/movable/spawned in owned_spawned)
-		var/image/preview = new
-		preview.appearance = spawned.appearance
+		var/image/preview = image(spawned)
 		overlays += preview
 
 // /datum/element/undertile hides cables and pipes on COMSIG_OBJ_HIDE. Signals do not run in a

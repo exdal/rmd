@@ -253,8 +253,7 @@
 	if(!own_sill)
 		return
 
-	var/image/preview = new
-	preview.appearance = own_sill.appearance
+	var/image/preview = image(own_sill)
 	preview.appearance_flags |= RESET_COLOR | RESET_ALPHA
 	overlays += preview
 
@@ -292,8 +291,7 @@
 	icon_state = null
 	overlays = list()
 	for(var/atom/movable/spawned in owned_spawned)
-		var/image/preview = new
-		preview.appearance = spawned.appearance
+		var/image/preview = image(spawned)
 		overlays += preview
 
 	demir_preview_window_sill()

@@ -2026,7 +2026,11 @@ impl Evaluator<'_> {
                 match key {
                     vars::APPEARANCE => {
                         let vars = object.vars.clone();
-                        let ty = object.ty;
+                        // the appearance of a `/mutable_appearance` is a plain one
+                        let ty = match self.is_mutable_appearance(object.ty) {
+                            true => self.required_type(IntrinsicType::Image)?,
+                            false => object.ty,
+                        };
                         self.reserve(vars.len() + 1)?;
                         let mut copy = Object::new(ty);
                         copy.vars = vars;
@@ -2040,7 +2044,7 @@ impl Evaluator<'_> {
                     vars::TYPE => return Ok(self.type_path(Some(object.ty))),
                     vars::PARENT_TYPE => return Ok(self.parent_path(object.ty)),
                     vars::LOC => return Ok(object.loc.map(GenericValue::Object).unwrap_or_default()),
-                    vars::X | vars::Y | vars::Z if self.has_coordinates(object.ty) => {
+                    vars::X | vars::Y | vars::Z if self.is_atom_or_image(object.ty) => {
                         self.position_sensitive = true;
                         let position = self.runtime.world.position(&self.runtime.heap, id);
                         return Ok(position
@@ -2130,7 +2134,9 @@ impl Evaluator<'_> {
     }
 
     fn parent_path(&self, ty: TypeId) -> GenericValue {
-        self.type_path(self.tree.get(ty).and_then(|declaration| declaration.parent))
+        let parent = self.tree.get(ty).and_then(|declaration| declaration.parent);
+
+        self.type_path(parent.filter(|parent| *parent != TypeId::ROOT))
     }
 
     fn world_type(&self) -> Option<TypeId> {
@@ -2149,11 +2155,61 @@ impl Evaluator<'_> {
     }
 
     /// `/datum/light` declares its own `x`, which only atoms and images derive from their location
-    fn has_coordinates(&self, ty: TypeId) -> bool {
-        [self.tree.roots().atom, self.tree.intrinsic_type(IntrinsicType::Image)]
-            .into_iter()
-            .flatten()
-            .any(|root| self.tree.is_subtype_of(ty, root))
+    pub(crate) fn is_atom_or_image(&self, ty: TypeId) -> bool {
+        self.is_image(ty)
+            || self
+                .tree
+                .roots()
+                .atom
+                .is_some_and(|root| self.tree.is_subtype_of(ty, root))
+    }
+
+    /// Copies everything that makes up the look of `source` onto `id`, except the `kept` vars
+    pub(crate) fn copy_appearance(&mut self, id: ObjectId, value: GenericValue, kept: &[&str]) -> Result<()> {
+        let source = value
+            .object()
+            .and_then(|source| self.runtime.heap.object(source))
+            .cloned()
+            .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
+        // an appearance has what these two declare, a codebase's own vars stay behind
+        let appearances = [IntrinsicType::Image, IntrinsicType::MutableAppearance]
+            .map(|ty| self.tree.intrinsic_type(ty).and_then(|ty| self.tree.get(ty)));
+        let is_copied = |name: &Identifier| {
+            !kept.contains(&name.as_str())
+                && appearances
+                    .iter()
+                    .flatten()
+                    .any(|declaration| declaration.vars.contains_key(name))
+        };
+
+        let mut vars = source.vars;
+        vars.retain(|name, _| is_copied(name));
+        for declaration in self.tree.ancestors(source.ty) {
+            for (key, variable) in &declaration.vars {
+                if is_copied(key) && !vars.contains_key(key) && variable.value.is_constant() {
+                    let value = self
+                        .runtime
+                        .constant(&variable.value, self.limits)
+                        .map_err(|kind| self.fault(kind))?;
+                    vars.insert(key.clone(), value);
+                }
+            }
+        }
+        self.object_mut(id)?.vars.extend(vars);
+
+        Ok(())
+    }
+
+    pub(crate) fn is_mutable_appearance(&self, ty: TypeId) -> bool {
+        self.tree
+            .intrinsic_type(IntrinsicType::MutableAppearance)
+            .is_some_and(|root| self.tree.is_subtype_of(ty, root))
+    }
+
+    fn is_image(&self, ty: TypeId) -> bool {
+        self.tree
+            .intrinsic_type(IntrinsicType::Image)
+            .is_some_and(|root| self.tree.is_subtype_of(ty, root))
     }
 
     pub fn write_field(&mut self, object: GenericValue, name: Identifier, value: GenericValue) -> Result<()> {
@@ -2191,25 +2247,20 @@ impl Evaluator<'_> {
                 Ok(())
             },
             GenericValue::Object(id) if key == vars::APPEARANCE => {
-                let source = value
-                    .object()
-                    .and_then(|source| self.runtime.heap.object(source))
-                    .cloned()
-                    .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
-                let mut vars = source.vars;
-                for declaration in self.tree.ancestors(source.ty) {
-                    for (key, variable) in &declaration.vars {
-                        if !vars.contains_key(key) && variable.value.is_constant() {
-                            let value = self
-                                .runtime
-                                .constant(&variable.value, self.limits)
-                                .map_err(|kind| self.fault(kind))?;
-                            vars.insert(key.clone(), value);
-                        }
-                    }
-                }
-                self.object_mut(id)?.vars.extend(vars);
-                Ok(())
+                let sides = [Some(id), value.object()].map(|side| {
+                    side.and_then(|side| self.runtime.heap.object(side))
+                        .map(|object| object.ty)
+                });
+                let is_mutable = sides.into_iter().flatten().any(|ty| self.is_mutable_appearance(ty));
+                let is_image = sides[0].is_some_and(|ty| self.is_image(ty));
+                // these stay as they are unless a `/mutable_appearance` is involved
+                let kept: &[&str] = match (is_mutable, is_image) {
+                    (true, _) => &[],
+                    (false, true) => &[vars::DIR, vars::DENSITY],
+                    (false, false) => &[vars::DIR, vars::DENSITY, vars::SCREEN_LOC],
+                };
+
+                self.copy_appearance(id, value, kept)
             },
             // BYOND keeps these as the atom's own lists: null empties one and a list is copied in
             GenericValue::Object(id) if matches!(key, vars::OVERLAYS | vars::UNDERLAYS | vars::VIS_CONTENTS) => {
@@ -2228,6 +2279,19 @@ impl Evaluator<'_> {
                 self.object_mut(id)?.vars.insert(name, list);
                 Ok(())
             },
+            // an image sits at its loc without being in the contents
+            GenericValue::Object(id)
+                if key == vars::LOC
+                    && self
+                        .runtime
+                        .heap
+                        .object(id)
+                        .is_some_and(|object| self.is_image(object.ty)) =>
+            {
+                self.object_mut(id)?.loc = value.object();
+
+                Ok(())
+            },
             GenericValue::Object(id) if key == vars::LOC => self
                 .runtime
                 .heap
@@ -2240,7 +2304,7 @@ impl Evaluator<'_> {
                             .runtime
                             .heap
                             .object(id)
-                            .is_none_or(|object| self.has_coordinates(object.ty))) =>
+                            .is_none_or(|object| self.is_atom_or_image(object.ty))) =>
             {
                 let shared = self
                     .runtime
@@ -2938,6 +3002,13 @@ impl Evaluator<'_> {
             return self.new_list(&sizes);
         }
 
+        self.construct_object(ty, overrides, args)
+    }
+
+    pub(crate) fn construct_object(
+        &mut self, ty: TypeId, overrides: Vec<(Identifier, GenericValue)>,
+        mut args: Vec<(Option<Identifier>, GenericValue)>,
+    ) -> Result<GenericValue> {
         let is_turf = self
             .tree
             .roots()
@@ -2969,15 +3040,12 @@ impl Evaluator<'_> {
 
                 old
             },
-            None => {
-                self.reserve(1)?;
-
-                self.runtime
-                    .heap
-                    .alloc_object(Object::new(ty))
-                    .map_err(|kind| self.fault(kind))?
-            },
+            None => self.allocate(ty)?,
         };
+
+        if self.is_image(ty) {
+            args = self.fill_image(id, ty, args)?;
+        }
 
         for (name, value) in overrides {
             self.write_field(GenericValue::Object(id), name, value)?;
