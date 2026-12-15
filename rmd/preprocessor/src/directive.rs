@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use base::{file_path, location::Location};
-use lexer::token::Token;
+use lexer::{IndentState, Lexer, token::Token};
 
 use crate::{
     Preprocessor, Spanned,
@@ -10,6 +10,7 @@ use crate::{
     eval,
     include::normalize,
     pastable,
+    prelude::BAKE_DEFINE,
 };
 
 impl<'a> Preprocessor<'a> {
@@ -408,7 +409,7 @@ impl<'a> Preprocessor<'a> {
         let taken = self.defines.is_defined(name) != negated;
         self.conditionals.push(Some(taken));
 
-        if !taken {
+        if !taken || (name == BAKE_DEFINE && !negated && self.defer_block()) {
             self.skip_if_body(false);
         }
     }
@@ -531,6 +532,56 @@ impl<'a> Preprocessor<'a> {
             && let Some(state) = self.include_stack.last_mut()
         {
             state.lexer.truncate_errors(count);
+        }
+    }
+
+    /// `#ifdef __DEMIR_BAKE__` around whole definitions, so they override the codebase
+    fn defer_block(&mut self) -> bool {
+        let (Some(deferred), Some(state)) = (&mut self.deferred, self.include_stack.last()) else {
+            return false;
+        };
+
+        if state.lexer.layout_suppressed() || !starts_with_definition(state.lexer.clone()) {
+            return false;
+        }
+
+        let mut block = state.clone();
+        block.lexer.restore_indent(IndentState::default());
+        block.lexer.truncate_errors(0);
+        deferred.push(block);
+
+        true
+    }
+
+    pub(super) fn read_deferred(&mut self) {
+        for block in self.deferred.take().unwrap_or_default() {
+            self.include_stack.push(block);
+            self.conditionals.push(Some(true));
+
+            // stops at the `#endif` of the block
+            let open = self.conditionals.len();
+            while self.conditionals.len() >= open && !self.include_stack.is_empty() {
+                self.pump();
+            }
+
+            self.close_file();
+            self.end_stream();
+        }
+    }
+}
+
+/// false for blocks that only hold directives, or lines of an outer body
+fn starts_with_definition(mut lexer: Lexer<'_>) -> bool {
+    let mut in_directive = false;
+    loop {
+        let (token, location) = lexer.advance();
+        match token {
+            Token::Eof | Token::PpEndif | Token::PpElse | Token::PpElif => return false,
+            token if token.is_directive() => in_directive = true,
+            Token::Newline | Token::SuppressedNewline => in_directive = false,
+            Token::Indent | Token::Dedent => {},
+            token if token.is_comment() || in_directive => {},
+            _ => return location.begin.col == 1,
         }
     }
 }

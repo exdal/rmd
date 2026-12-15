@@ -23,7 +23,7 @@ use base::{
 use lexer::{IndentState, Lexer, token::Token};
 
 use crate::{
-    define::{BodyPart, DefineTable},
+    define::{BodyPart, Define, DefineTable},
     diagnostic::{Code, Level, PragmaTable},
     error::PreprocessError,
     expand::Arguments,
@@ -33,8 +33,8 @@ use crate::{
 };
 
 pub use self::prelude::{
-    CORE_SOURCE, DEMIR_ENV, DEMIR_SOURCE, IMGUI_SOURCE, PreludeFile, STDDEF_ENV, STDDEF_EXT_SOURCE, STDDEF_SOURCE,
-    VERSION_SOURCE, core_files, prelude_files,
+    BAKE_DEFINE, CORE_SOURCE, DEMIR_ENV, DEMIR_SOURCE, IMGUI_SOURCE, PreludeFile, STDDEF_ENV, STDDEF_EXT_SOURCE,
+    STDDEF_SOURCE, VERSION_SOURCE, core_files, prelude_files,
 };
 
 pub type PreprocessResult<T> = Result<T, PreprocessError>;
@@ -115,6 +115,7 @@ fn pastable<'a>(token: &Token<'a>) -> Option<&'a str> {
     }
 }
 
+#[derive(Clone)]
 struct IncludeState<'a> {
     lexer: Lexer<'a>,
     /// `#include "dir/file.dm"`
@@ -168,6 +169,8 @@ pub struct Preprocessor<'a> {
     included: HashSet<PathBuf>,
     // files that are allowed to include more than once (pragma multiple)
     multiple: HashSet<PathBuf>,
+    /// bake blocks to read after the codebase, only set while the codebase is being read
+    deferred: Option<Vec<IncludeState<'a>>>,
     errors: Vec<PreprocessError>,
 
     /// Layout held until a line emits code
@@ -211,6 +214,7 @@ impl<'a> Preprocessor<'a> {
             resource_dirs: Vec::new(),
             included: HashSet::new(),
             multiple: HashSet::new(),
+            deferred: None,
             errors: Vec::new(),
             carried_layout: Vec::new(),
             line_layout: Vec::new(),
@@ -257,8 +261,8 @@ impl<'a> Preprocessor<'a> {
 
     pub fn with_baking(mut self, enabled: bool) -> Self {
         if enabled {
-            self.prelude
-                .insert(0, PreludeFile::Embedded("<demir-bake.dm>", "#define __DEMIR_BAKE__\n"));
+            self.defines
+                .define(Define::object_like(BAKE_DEFINE, Vec::new(), Location::default()));
         }
 
         self
@@ -317,8 +321,11 @@ impl<'a> Preprocessor<'a> {
             return Err(error.clone());
         }
 
+        self.deferred = Some(Vec::new());
         self.drain();
         self.end_stream();
+
+        self.read_deferred();
 
         for file in std::mem::take(&mut self.postlude) {
             match file {

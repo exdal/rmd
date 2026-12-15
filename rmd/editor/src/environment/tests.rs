@@ -148,6 +148,54 @@ fn invalid_default_declarations_are_diagnostics_and_disable_baking() {
 }
 
 #[test]
+fn a_profile_included_first_uses_later_macros_and_overrides_later_procs() {
+    let entry = fixture(
+        r#"
+#include "profile.dm"
+#define LATE_CALL(target) target.icon_state = "baked"
+
+/atom/proc/late_proc()
+    return 1
+"#,
+    );
+    let profile = entry.with_file_name("profile.dm");
+    std::fs::write(
+        &profile,
+        r#"
+#ifdef __DEMIR_BAKE__
+/datum/demir/test
+    default = TRUE
+
+/datum/demir/test/bake(atom/target)
+    LATE_CALL(target)
+
+/atom/late_proc()
+    return 2
+#endif
+"#,
+    )
+    .expect("write profile");
+
+    let (environment, diagnostics) = Environment::load(&entry).expect("editor view still loads");
+    assert!(
+        diagnostics.bake_preprocess.is_empty(),
+        "{:?}",
+        diagnostics.bake_preprocess
+    );
+
+    let program = environment.bake_program.as_ref().expect("bake program");
+    let atom = program.tree.roots().atom.expect("atom type");
+    let late_proc = program
+        .tree
+        .proc_inherited(atom, &"late_proc".into())
+        .expect("late proc");
+    let source = &environment.bake_files[late_proc.location.file.0 as usize];
+    assert_eq!(source.file_name(), profile.file_name());
+
+    std::fs::remove_dir_all(entry.parent().expect("fixture parent")).expect("remove fixture");
+}
+
+#[test]
 fn forcing_a_bundled_profile_overrides_the_codebase_default() {
     let entry = fixture(
         r#"

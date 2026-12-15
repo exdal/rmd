@@ -80,6 +80,16 @@ pub struct IndentState {
     errors: Option<usize>,
 }
 
+impl Default for IndentState {
+    fn default() -> Self {
+        Self {
+            stack: IndentStack::new(),
+            pending_dedents: 0,
+            errors: None,
+        }
+    }
+}
+
 impl IndentState {
     pub fn without_errors(mut self) -> Self {
         self.errors = None;
@@ -94,6 +104,7 @@ pub struct NestingState {
     brace_stack: Vec<BraceKind>,
 }
 
+#[derive(Clone)]
 pub struct Lexer<'a> {
     buffer_view: &'a str,
     file: FileId,

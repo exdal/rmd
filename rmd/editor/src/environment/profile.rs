@@ -115,39 +115,20 @@ impl BundledProfile {
                 "<bundled-profile-goonstation-defines.dm>",
                 "#define USE_PERSPECTIVE_EDITOR_WALLS\n",
             )),
-            Self::Beestation => Some((
-                "<bundled-profile-beestation-defines.dm>",
-                "#ifdef __DEMIR_BAKE__\n#define CBT\n#endif\n",
-            )),
+            Self::Beestation => Some(("<bundled-profile-beestation-defines.dm>", CBT_DEFINES)),
             // COCK AND BALL TORTURE
-            Self::Tgstation => Some((
-                "<bundled-profile-tgstation-defines.dm>",
-                "#ifdef __DEMIR_BAKE__\n#define CBT\n#endif\n",
-            )),
-            Self::SecondCity => Some((
-                "<bundled-profile-secondcity-defines.dm>",
-                "#ifdef __DEMIR_BAKE__\n#define CBT\n#endif\n",
-            )),
-            Self::Monkestation => Some((
-                "<bundled-profile-monkestation-defines.dm>",
-                "#ifdef __DEMIR_BAKE__\n#define CBT\n#endif\n",
-            )),
-            Self::Monkespaw => Some((
-                "<bundled-profile-monkespaw-defines.dm>",
-                "#ifdef __DEMIR_BAKE__\n#define CBT\n#endif\n",
-            )),
-            Self::Novasector => Some((
-                "<bundled-profile-novasector-defines.dm>",
-                "#ifdef __DEMIR_BAKE__\n#define CBT\n#endif\n",
-            )),
-            Self::Oculis => Some((
-                "<bundled-profile-oculis-defines.dm>",
-                "#ifdef __DEMIR_BAKE__\n#define CBT\n#endif\n",
-            )),
+            Self::Tgstation => Some(("<bundled-profile-tgstation-defines.dm>", CBT_DEFINES)),
+            Self::SecondCity => Some(("<bundled-profile-secondcity-defines.dm>", CBT_DEFINES)),
+            Self::Monkestation => Some(("<bundled-profile-monkestation-defines.dm>", CBT_DEFINES)),
+            Self::Monkespaw => Some(("<bundled-profile-monkespaw-defines.dm>", CBT_DEFINES)),
+            Self::Novasector => Some(("<bundled-profile-novasector-defines.dm>", CBT_DEFINES)),
+            Self::Oculis => Some(("<bundled-profile-oculis-defines.dm>", CBT_DEFINES)),
             Self::Cmss13 | Self::Tgmc | Self::Vanderlin => None,
         }
     }
 }
+
+const CBT_DEFINES: &str = "#ifdef __DEMIR_BAKE__\n#define CBT\n#endif\n";
 
 pub(super) const PROFILE_EXTENSION: &str = ".dm";
 pub(super) const DEFINES_EXTENSION: &str = ".defines.dm";

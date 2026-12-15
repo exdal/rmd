@@ -6,6 +6,7 @@ use base::{
 
 use codegen::ProcIndex;
 use objtree::{ObjectTree, ProcDecl, TypeId, VarDecl};
+use prelude::BAKE_DEFINE;
 
 pub const BASE_PATH: &str = "/datum/demir";
 pub const DEFAULT_VARIABLE: &str = "default";
@@ -110,7 +111,7 @@ impl std::fmt::Display for ProfileError {
         match self {
             Self::Missing => write!(
                 formatter,
-                "the codebase defines no subtype of {BASE_PATH} under #ifdef __DEMIR_BAKE__"
+                "the codebase defines no subtype of {BASE_PATH} under #ifdef {BAKE_DEFINE}"
             ),
             Self::MissingDefault(paths) => write!(
                 formatter,

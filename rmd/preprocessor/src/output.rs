@@ -36,7 +36,7 @@ impl<'a> Preprocessor<'a> {
         self.line_indent = None;
     }
 
-    fn pump(&mut self) {
+    pub(super) fn pump(&mut self) {
         let from_file = self.expansions.is_empty();
         let Some(mut raw) = self.next_raw() else {
             return;
@@ -147,15 +147,20 @@ impl<'a> Preprocessor<'a> {
                 return Some(RawToken::source(spanned));
             }
 
-            let errors = state.lexer.take_errors();
-            let finished = self.include_stack.pop()?;
+            self.close_file();
+        }
+    }
 
-            self.hand_back_indent(&finished);
-            self.flush_layout();
+    pub(super) fn close_file(&mut self) {
+        let Some(mut finished) = self.include_stack.pop() else {
+            return;
+        };
 
-            for error in errors {
-                self.diagnose(Code::BadToken, error.location, error.kind.to_string());
-            }
+        self.hand_back_indent(&finished);
+        self.flush_layout();
+
+        for error in finished.lexer.take_errors() {
+            self.diagnose(Code::BadToken, error.location, error.kind.to_string());
         }
     }
 

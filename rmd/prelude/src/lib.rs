@@ -5,6 +5,8 @@ pub const STDDEF_EXT_SOURCE: &str = include_str!("../stddef_ext.dm");
 pub const DEMIR_SOURCE: &str = include_str!("../demir.dm");
 pub const IMGUI_SOURCE: &str = include_str!("../imgui.dm");
 
+pub const BAKE_DEFINE: &str = "__DEMIR_BAKE__";
+
 include!(concat!(env!("OUT_DIR"), "/intrinsic.rs"));
 
 #[cfg(test)]
