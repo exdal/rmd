@@ -65,6 +65,12 @@ impl Lowering<'_> {
                 };
 
                 let declares = path.flags.contains(PathFlags::IS_VAR);
+
+                // another definition of this var won
+                if declares && self.tree.var(id, &name).is_some_and(|var| var.location != *location) {
+                    return;
+                }
+
                 let declared_type = var_type
                     .clone()
                     .or_else(|| (!declares).then(|| self.declared_type(id, &name)).flatten());

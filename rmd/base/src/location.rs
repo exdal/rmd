@@ -24,7 +24,7 @@ impl std::fmt::Display for Position {
     }
 }
 
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Location {
     pub file: FileId,
     pub begin: Position,

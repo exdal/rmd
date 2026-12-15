@@ -1008,6 +1008,16 @@ mod tests {
     }
 
     #[test]
+    fn eval_keeps_overrides_above_their_declaration() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval_early_override.dm");
+
+        assert_eq!(
+            evaluate_file(&path).expect("evaluate early overrides"),
+            ["early", "early", "early", "late", "early"]
+        );
+    }
+
+    #[test]
     fn icon_dump_lists_states_with_animation_details() {
         let metadata = Metadata {
             version: String::from("4.0"),

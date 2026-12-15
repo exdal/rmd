@@ -210,13 +210,24 @@ impl<'a> Analyzer<'a> {
                     return;
                 };
 
-                if declares && decl.vars.contains_key(&name) {
+                let is_already_declared = decl.vars.get(&name).is_some_and(|var| var.declared);
+                if declares && is_already_declared {
                     self.errors
                         .push(SemaError::new(SemaErrorKind::DuplicateVar(name.clone()), *location));
                 }
 
-                let is_already_declared = decl.vars.get(&name).is_some_and(|var| var.declared);
                 let key = (id, name.clone());
+
+                // `v = 1` above `var/v = 2` still overrides it
+                if declares && let Some(overridden) = decl.vars.get_mut(&name).filter(|var| !var.declared) {
+                    overridden.declared = true;
+                    overridden.declared_type = declared_type;
+                    overridden.modifiers = modifiers;
+                    self.var_facts.entry(key).or_default().annotation = as_type.clone();
+
+                    return;
+                }
+
                 let annotation = match as_type {
                     Some(spec) => Some(spec.clone()),
                     None if declares => None,
@@ -626,6 +637,37 @@ mod tests {
         let script = tree.var(client, &"script".into()).expect("script var");
 
         assert_eq!(script.value, Value::Text("override".into()));
+    }
+
+    #[test]
+    fn an_override_above_its_declaration_keeps_its_value() {
+        let source = fixture!("programs/an_override_above_its_declaration_keeps_its_value.dm");
+        let (tree, errors) = analyze_source(source);
+        assert!(errors.is_empty(), "{errors:?}");
+        let thing = tree.id_of(&TreePath::parse("/datum/thing")).expect("thing type");
+        let var = |name: &str| tree.var(thing, &name.into()).expect("thing var");
+
+        for name in ["path_form", "block_form", "without_value"] {
+            assert_eq!(var(name).value, Value::Text("override".into()), "{name}");
+            assert!(var(name).declared, "{name}");
+        }
+
+        assert_eq!(var("overridden_twice").value, Value::Text("late".into()));
+
+        let typed = var("typed");
+        assert_eq!(typed.value, Value::Null);
+        assert_eq!(
+            typed.declared_type.as_ref().map(ToString::to_string).as_deref(),
+            Some("/datum/thing")
+        );
+        assert!(typed.modifiers.is_tmp);
+        assert_eq!(
+            var("annotated")
+                .resolved_type
+                .as_ref()
+                .and_then(ResolvedVarType::single),
+            Some(VarTypeKind::Text)
+        );
     }
 
     #[test]
