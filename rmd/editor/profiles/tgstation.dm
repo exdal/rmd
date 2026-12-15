@@ -104,6 +104,9 @@
 	InitGlobalalldirs()
 	InitGlobaladjacent_direction_lookup()
 	InitGlobalpipe_color_name()
+	InitGlobalsortInstance()
+	InitGlobalpipe_colors_ordered()
+	InitGlobaltopdown_planes()
 	InitGlobalwire_node_generating_types()
 	InitGlobalemissive_color()
 	InitGlobalem_block_color()
@@ -177,8 +180,6 @@
 
 // atmos_init() finds the nodes and redraws the device. It does not build pipe networks.
 /obj/machinery/atmospherics/demir_bake_appearance()
-	nodes = list()
-	nodes.len = device_type
 	if(SSgreyscale)
 		atmos_init()
 		return
@@ -603,6 +604,8 @@
 // can_be_node().
 /obj/machinery/atmospherics/demir_prepare_state()
 	..()
+	nodes = list()
+	nodes.len = device_type
 	if(pipe_flags & PIPING_CARDINAL_AUTONORMALIZE)
 		normalize_cardinal_directions()
 	set_init_directions(initialize_directions)

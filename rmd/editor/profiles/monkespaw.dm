@@ -88,6 +88,9 @@
 	InitGlobalalldirs()
 	InitGlobaladjacent_direction_lookup()
 	InitGlobalpipe_color_name()
+	InitGlobalsortInstance()
+	InitGlobalpipe_colors_ordered()
+	InitGlobaltopdown_planes()
 	InitGlobalwire_node_generating_types()
 	InitGlobalemissive_color()
 	InitGlobalem_block_color()
@@ -170,8 +173,6 @@
 	var/preview_state = icon_state
 	var/gags = greyscale_config
 	greyscale_config = null
-	nodes = list()
-	nodes.len = device_type
 	atmos_init()
 	if(gags)
 		icon_state = preview_state
@@ -714,6 +715,8 @@
 // can_be_node().
 /obj/machinery/atmospherics/demir_prepare_state()
 	..()
+	nodes = list()
+	nodes.len = device_type
 	if(pipe_flags & PIPING_CARDINAL_AUTONORMALIZE)
 		normalize_cardinal_directions()
 	set_init_directions(initialize_directions)
