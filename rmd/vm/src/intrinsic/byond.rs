@@ -1,14 +1,14 @@
 use base::{file_path, number, path::TreePath, types::Identifier, vars};
-use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use std::{cmp::Ordering, collections::HashSet, path::PathBuf, sync::Arc};
 
 use defines::JSON_PRETTY_PRINT;
 
 use crate::{
-    FaultKind, GenericValue, Intrinsic,
+    FaultKind, GenericValue, Intrinsic, IntrinsicType,
     builtins::index_arg,
     eval::Evaluator,
     external::{ExternalAccess, ExternalFunction},
-    heap::{Object, ObjectId},
+    heap::ObjectId,
     intrinsic::view_grid::{
         DEFAULT_VIEW_SIZE, Sight, clamp_view_size, dantom_spiral, view_box, view_span, visible_tiles,
     },
@@ -138,11 +138,17 @@ impl Evaluator<'_> {
     /// https://ref.dm-lang.org/proc/arglist
     ///
     /// List: a list to be used as the arguments to a procedure
-    pub(crate) fn arglist(&self, value: GenericValue) -> Result<GenericValue> {
-        match value {
-            GenericValue::List(id) | GenericValue::ArgList(id) => Ok(GenericValue::ArgList(id)),
-            _ => Err(self.fault(FaultKind::InvalidReference)),
-        }
+    pub(crate) fn arglist(&mut self, value: GenericValue) -> Result<GenericValue> {
+        // anything but a list passes no arguments
+        let list = match value {
+            GenericValue::List(_) | GenericValue::ArgList(_) => value,
+            _ => self.list(Vec::new())?,
+        };
+
+        Ok(match list {
+            GenericValue::List(id) => GenericValue::ArgList(id),
+            list => list,
+        })
     }
 
     pub(crate) fn file2list(&mut self, file: &GenericValue, separator: &GenericValue) -> Result<GenericValue> {
@@ -444,13 +450,7 @@ impl Evaluator<'_> {
                     .iter()
                     .any(|format| extension.eq_ignore_ascii_case(format))
             }),
-            GenericValue::Object(id) => self
-                .runtime
-                .heap
-                .object(id)
-                .zip(self.tree.id_of(&TreePath::parse("/icon")))
-                .is_some_and(|(object, icon)| self.tree.is_subtype_of(object.ty, icon)),
-            _ => false,
+            value => self.is_icon_datum(&value),
         }
     }
 
@@ -525,9 +525,7 @@ impl Evaluator<'_> {
     /// Returns: The length of the data associated with E.
     pub(crate) fn length(&self, value: GenericValue, unit: Unit) -> f32 {
         (match value {
-            GenericValue::List(id) | GenericValue::ArgList(id) => {
-                self.runtime.heap.list(id).map_or(0, |l| l.entries.len())
-            },
+            GenericValue::List(id) | GenericValue::ArgList(id) => self.list_len(id),
             GenericValue::Text(s) | GenericValue::Resource(s) => text::len(&s, unit),
             GenericValue::Null => 0,
             GenericValue::Object(id) => self.runtime.heap.object(id).map_or(0, |o| o.contents.len()),
@@ -561,7 +559,12 @@ impl Evaluator<'_> {
     /// https://ref.dm-lang.org/proc/max
     ///
     /// Returns: the maximum of the arguments.
-    pub(crate) fn min_max(&mut self, intrinsic: Intrinsic, args: Vec<GenericValue>) -> Result<GenericValue> {
+    pub(crate) fn min_max(&mut self, intrinsic: Intrinsic, mut args: Vec<GenericValue>) -> Result<GenericValue> {
+        // `max(a, b)` is `a > b ? a : b`
+        if args.len() == 2 {
+            args.reverse();
+        }
+
         let arg = |n: usize| args.get(n).cloned().unwrap_or_default();
 
         let values = if args.len() == 1 && matches!(arg(0), GenericValue::List(_) | GenericValue::ArgList(_)) {
@@ -569,18 +572,35 @@ impl Evaluator<'_> {
         } else {
             args
         };
-        let mut result: Option<f32> = None;
+        let wanted = if intrinsic == Intrinsic::Min {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        };
+
+        let mut values = values.into_iter();
+        let mut result = values.next().unwrap_or_default();
         for value in values {
-            let n = self.number(&value)?;
-            result = Some(result.map_or(n, |r| {
-                if intrinsic == Intrinsic::Min {
-                    r.min(n)
-                } else {
-                    r.max(n)
-                }
-            }));
+            let order = self.compare(&value, &result)?;
+            // 0 wins over the null it is equal to
+            let is_zero =
+                order == Ordering::Equal && result == GenericValue::Null && matches!(value, GenericValue::Num(_));
+            if order == wanted || is_zero {
+                result = value;
+            }
         }
-        Ok(result.unwrap_or(0.0).into())
+
+        Ok(result)
+    }
+
+    /// null is 0 next to a number, and a text is never above it
+    fn compare(&self, left: &GenericValue, right: &GenericValue) -> Result<Ordering> {
+        Ok(match (left, right) {
+            (GenericValue::Text(left), GenericValue::Text(right)) => left.cmp(right),
+            (GenericValue::Null, GenericValue::Text(_)) => Ordering::Less,
+            (GenericValue::Text(_), GenericValue::Null) => Ordering::Equal,
+            _ => self.number(left)?.total_cmp(&self.number(right)?),
+        })
     }
 
     /// https://ref.dm-lang.org/proc/abs
@@ -1135,9 +1155,8 @@ impl Evaluator<'_> {
                     .heap
                     .list(*id)
                     .ok_or_else(|| self.fault(FaultKind::InvalidReference))?
-                    .entries
-                    .clone();
-                let is_object = entries.iter().any(|(_, value)| value.is_some());
+                    .ordered();
+                let is_object = self.is_alist(*id) || entries.iter().any(|(_, value)| value.is_some());
                 let (open, close) = if is_object { ('{', '}') } else { ('[', ']') };
                 output.push(open);
                 for (index, (key, entry)) in entries.iter().enumerate() {
@@ -1154,8 +1173,14 @@ impl Evaluator<'_> {
                     }
 
                     if is_object {
-                        let key = self.text_of(key);
-                        json::write_string(output, &key);
+                        // BYOND leaves number keys unquoted
+                        if let GenericValue::Num(number) = key {
+                            json::write_number(output, *number);
+                        } else {
+                            let key = self.text_of(key);
+                            json::write_string(output, &key);
+                        }
+
                         output.push(':');
                         if is_pretty {
                             output.push(' ');
@@ -1209,11 +1234,107 @@ impl Evaluator<'_> {
     pub(crate) fn hascall(&self, value: GenericValue, name: &str) -> bool {
         let name = Identifier::from(name);
 
-        value
-            .object()
-            .and_then(|id| self.runtime.heap.object(id))
-            .and_then(|o| self.find_proc(o.ty, &name))
+        let receiver = match value {
+            GenericValue::Object(id) => Src::Object(id),
+            GenericValue::List(id) | GenericValue::ArgList(id) => Src::List(id),
+            _ => Src::None,
+        };
+
+        self.receiver_type(receiver)
+            .and_then(|ty| self.find_proc(ty, &name))
             .is_some()
+    }
+
+    /// The values of a list that are numbers, each key once
+    fn number_values(&self, list: &GenericValue) -> Vec<(GenericValue, f32)> {
+        let GenericValue::List(id) = list else {
+            return Vec::new();
+        };
+
+        self.runtime.heap.list(*id).map_or_else(Vec::new, |list| {
+            list.entries
+                .iter()
+                .enumerate()
+                .filter(|(index, (key, _))| list.position(key) == Some(*index))
+                .filter_map(|(_, (key, value))| match value {
+                    Some(GenericValue::Num(number)) => Some((key.clone(), *number)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    /// https://ref.dm-lang.org/proc/values_sum
+    pub(crate) fn values_sum(&self, list: &GenericValue) -> GenericValue {
+        let values = self.number_values(list);
+
+        values.iter().map(|(_, value)| value).sum::<f32>().into()
+    }
+
+    /// https://ref.dm-lang.org/proc/values_product
+    pub(crate) fn values_product(&self, list: &GenericValue) -> GenericValue {
+        let values = self.number_values(list);
+
+        values.iter().map(|(_, value)| value).product::<f32>().into()
+    }
+
+    /// https://ref.dm-lang.org/proc/values_dot
+    ///
+    /// Returns: The sum of A\[key\] * B\[key\] over the keys they share
+    pub(crate) fn values_dot(&self, left: &GenericValue, right: &GenericValue) -> GenericValue {
+        let GenericValue::List(right) = right else {
+            return 0.into();
+        };
+
+        let right = self.runtime.heap.list(*right);
+
+        self.number_values(left)
+            .iter()
+            .filter_map(|(key, value)| match right?.get(key) {
+                GenericValue::Num(other) => Some(value * other),
+                _ => None,
+            })
+            .sum::<f32>()
+            .into()
+    }
+
+    /// https://ref.dm-lang.org/proc/values_cut_under
+    ///
+    /// https://ref.dm-lang.org/proc/values_cut_over
+    ///
+    /// inclusive: true to remove values equal to the limit too
+    /// Returns: How many items were removed, the ones without a number included
+    pub(crate) fn values_cut(
+        &mut self, intrinsic: Intrinsic, list: &GenericValue, limit: &GenericValue, inclusive: bool,
+    ) -> Result<GenericValue> {
+        let GenericValue::List(id) = list else {
+            return Ok(0.into());
+        };
+
+        let limit = match limit {
+            GenericValue::Num(limit) => *limit,
+            _ => 0.0,
+        };
+        let cut = if intrinsic == Intrinsic::ValuesCutUnder {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        };
+
+        let mut entries = self.list_operand(list.clone());
+        let len = entries.len();
+        entries.retain(|(_, value)| {
+            let Some(GenericValue::Num(value)) = value else {
+                return false;
+            };
+
+            let order = value.total_cmp(&limit);
+            order != cut && !(inclusive && order == Ordering::Equal)
+        });
+        let removed = len - entries.len();
+        self.list_mut(*id)?.replace(entries);
+
+        Ok(removed.into())
     }
 
     /// https://ref.dm-lang.org/proc/CRASH
@@ -1234,7 +1355,7 @@ impl Evaluator<'_> {
     pub(crate) fn icon(
         &mut self, params: &[Identifier], args: Vec<(Option<Identifier>, GenericValue)>,
     ) -> Result<GenericValue> {
-        self.construct("/icon", params, None, args)
+        self.construct(IntrinsicType::Icon, params, None, args)
     }
 
     /// https://ref.dm-lang.org/proc/sound
@@ -1248,7 +1369,7 @@ impl Evaluator<'_> {
     pub(crate) fn sound(
         &mut self, params: &[Identifier], args: Vec<(Option<Identifier>, GenericValue)>,
     ) -> Result<GenericValue> {
-        self.construct("/sound", params, None, args)
+        self.construct(IntrinsicType::Sound, params, None, args)
     }
 
     /// https://ref.dm-lang.org/proc/matrix
@@ -1270,18 +1391,7 @@ impl Evaluator<'_> {
         };
         let id = match target {
             Some(id) => id,
-            None => {
-                let ty = self
-                    .tree
-                    .id_of(&TreePath::parse("/regex"))
-                    .ok_or_else(|| self.fault(FaultKind::MissingVariable("/regex".into())))?;
-                self.reserve(1)?;
-
-                self.runtime
-                    .heap
-                    .alloc_object(Object::new(ty))
-                    .map_err(|kind| self.fault(kind))?
-            },
+            None => self.alloc_intrinsic(IntrinsicType::Regex)?,
         };
 
         let builtins = self.tree.builtins();
@@ -1548,21 +1658,6 @@ impl Evaluator<'_> {
         Ok(self.number(value)?.is_infinite().into())
     }
 
-    /// https://ref.dm-lang.org/proc/alist
-    ///
-    /// Returns: A new associative list with contents (keys) A, B, C, and associated values a, b, c.
-    pub(crate) fn dm_alist(&mut self, args: &[(Option<Identifier>, GenericValue)]) -> Result<GenericValue> {
-        let entries = args
-            .iter()
-            .map(|(key, value)| match key {
-                Some(key) => (GenericValue::Text(key.as_str().into()), Some(value.clone())),
-                None => (value.clone(), None),
-            })
-            .collect::<Vec<_>>();
-
-        self.alist(entries)
-    }
-
     /// The file behind an `/icon` datum, or the value itself
     pub(crate) fn icon_file(&self, icon: GenericValue) -> GenericValue {
         match icon {
@@ -1578,23 +1673,12 @@ impl Evaluator<'_> {
     }
 
     pub(crate) fn construct(
-        &mut self, path: &str, params: &[Identifier], target: Option<ObjectId>,
+        &mut self, ty: IntrinsicType, params: &[Identifier], target: Option<ObjectId>,
         args: Vec<(Option<Identifier>, GenericValue)>,
     ) -> Result<GenericValue> {
         let id = match target {
             Some(id) => id,
-            None => {
-                let ty = self
-                    .tree
-                    .id_of(&TreePath::parse(path))
-                    .ok_or_else(|| self.fault(FaultKind::MissingVariable(path.into())))?;
-                self.reserve(1)?;
-
-                self.runtime
-                    .heap
-                    .alloc_object(Object::new(ty))
-                    .map_err(|kind| self.fault(kind))?
-            },
+            None => self.alloc_intrinsic(ty)?,
         };
 
         let mut positional = 0;

@@ -287,13 +287,14 @@ fn dump_bytecode(path: &Path, selection: EntrySelection, is_stddef: bool) -> Res
 fn resolve_entry(
     tree: &ObjectTree, index: &ProcIndex, selection: &EntrySelection,
 ) -> Result<ResolvedEntry, Box<dyn Error>> {
+    let world = tree.intrinsic_type(vm::IntrinsicType::World);
+
     match selection {
         EntrySelection::Auto => {
             if let Some(proc) = index.inherited_body(tree, TypeId::ROOT, &"main".into()) {
                 return Ok(ResolvedEntry { proc, world: false });
             }
 
-            let world = tree.id_of(&TreePath::parse("/world"));
             if let Some(proc) = world.and_then(|world| index.inherited_body(tree, world, &"New".into())) {
                 return Ok(ResolvedEntry { proc, world: true });
             }
@@ -312,7 +313,7 @@ fn resolve_entry(
             let Some(proc) = index.inherited_body(tree, owner, name) else {
                 return Err(io::Error::other(format!("entry procedure {text} does not exist")).into());
             };
-            let world = tree.id_of(&TreePath::parse("/world")) == Some(owner) && name.as_str() == "New";
+            let world = world == Some(owner) && name.as_str() == "New";
 
             Ok(ResolvedEntry { proc, world })
         },
@@ -1001,10 +1002,11 @@ mod tests {
     fn eval_falls_back_to_world_new_with_world_as_src() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval_world_new.dm");
 
-        assert_eq!(
-            evaluate_file(&path).expect("evaluate world.New"),
-            vec![String::from("booted")]
-        );
+        for is_stddef in [true, false] {
+            let output = evaluate_file_with(&path, EntrySelection::Auto, vm::Limits::default(), is_stddef);
+
+            assert_eq!(output.expect("evaluate world.New"), vec![String::from("booted")]);
+        }
     }
 
     #[test]
@@ -1026,6 +1028,29 @@ mod tests {
                 "2",
                 "declaration",
                 "declaration",
+            ]
+        );
+    }
+
+    #[test]
+    fn eval_treats_alists_like_byond() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval_alist.dm");
+
+        assert_eq!(
+            evaluate_file(&path).expect("evaluate alists"),
+            [
+                "keys: 2 five minus 1 3",
+                "member: floor -5",
+                "unique: 1 1 3 1",
+                "types: /alist 1 0 1 0",
+                "results: /alist /alist /alist /alist /list",
+                "merged: [5] {5:{}} {\"a\":null}",
+                "loop: 5=five",
+                "equivalent: 1 0",
+                "removed: 1 2 0",
+                "new: /alist 1 1",
+                "null: 1 1",
+                "list var: /alist 2 1",
             ]
         );
     }

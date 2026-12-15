@@ -19,6 +19,8 @@ pub(crate) struct UnresolvedType {
 
 pub struct IrModuleBuilder<'a> {
     ast: &'a AST,
+    /// sometimes we compile without stddef, list_type indicates if /list is actually defined
+    list_type: Option<TreePath>,
     pub module: Module,
     unresolved_types: Vec<UnresolvedType>,
     constants: FxHashMap<ConstantKey, IrNodeId>,
@@ -90,6 +92,7 @@ impl<'a> IrModuleBuilder<'a> {
     pub fn new(ast: &'a AST) -> Self {
         Self {
             ast,
+            list_type: None,
             module: Module::default(),
             unresolved_types: Vec::new(),
             constants: FxHashMap::default(),
@@ -123,6 +126,13 @@ impl<'a> IrModuleBuilder<'a> {
             line: None,
             line_hint: 0,
         }
+    }
+
+    /// what `var/v[3]` builds
+    pub(crate) fn with_list_type(mut self, list_type: Option<TreePath>) -> Self {
+        self.list_type = list_type;
+
+        self
     }
 
     pub fn lower_var_default(
@@ -917,18 +927,26 @@ impl<'a> IrModuleBuilder<'a> {
             .collect()
     }
 
+    /// `[2][]` is `[2]`, and `[]` alone leaves the var null
     fn declared_array(&mut self, dimensions: &[Option<IrNodeId>]) -> IrNodeId {
-        let null = self.undefined();
-        let ty = self.intern_constant(Value::Path(TreePath::parse("/list")));
+        if dimensions.iter().all(Option::is_none) {
+            return self.undefined();
+        }
+
+        let ty = self
+            .list_type
+            .clone()
+            .map(|path| self.intern_constant(Value::Path(path)));
         let args = dimensions
             .iter()
+            .flatten()
             .map(|dimension| Argument {
                 key: None,
-                value: Some(dimension.unwrap_or(null)),
+                value: Some(*dimension),
             })
             .collect();
 
-        self.emit_instr(IrNode::New { ty: Some(ty), args })
+        self.emit_instr(IrNode::New { ty, args })
     }
 
     fn lower_expr(&mut self, id: ExpressionId) -> IrNodeId {
@@ -2240,11 +2258,7 @@ impl<'a> IrModuleBuilder<'a> {
                     return None;
                 };
 
-                let Some(IrNode::Function(proc)) = self.module.node(*function) else {
-                    return None;
-                };
-
-                if self.module.proc(*proc)?.intrinsic != Some(Intrinsic::DemirEmbedIcon) {
+                if self.module.called_intrinsic(*function) != Some(Intrinsic::DemirEmbedIcon) {
                     return None;
                 }
 

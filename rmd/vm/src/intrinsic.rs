@@ -196,7 +196,9 @@ impl Evaluator<'_> {
 
             Intrinsic::Sleep => Err(self.fault(FaultKind::Sleep)),
 
-            Intrinsic::Image | Intrinsic::MutableAppearance => self.appearance_object(intrinsic, None, params, args),
+            Intrinsic::CtorImage | Intrinsic::CtorMutableAppearance => {
+                self.appearance_object(intrinsic, None, params, args)
+            },
             Intrinsic::ImageNew => self.appearance_object(intrinsic, src.object(), params, args),
             Intrinsic::Issaved => Ok(self.is_saved(&arg(0), &arg(1)).into()),
 
@@ -216,10 +218,24 @@ impl Evaluator<'_> {
                 self.list_builtin(intrinsic, id, args.into_iter().map(|(_, value)| value).collect())
             },
 
+            Intrinsic::AlistAdd
+            | Intrinsic::AlistCopy
+            | Intrinsic::AlistCut
+            | Intrinsic::AlistFind
+            | Intrinsic::AlistInsert
+            | Intrinsic::AlistJoin
+            | Intrinsic::AlistRemove
+            | Intrinsic::AlistRemoveAll
+            | Intrinsic::AlistSwap
+            | Intrinsic::AlistSplice => {
+                let id = src.list().ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
+                self.alist_builtin(intrinsic, id, args.into_iter().map(|(_, value)| value).collect())
+            },
+
             Intrinsic::Nameof => self.nameof(arg(0)),
             Intrinsic::File2text => self.file2text(&arg(0)),
             Intrinsic::Fexists => self.fexists(&arg(0)),
-            Intrinsic::File => self.file(&arg(0), text(0)),
+            Intrinsic::CtorFile => self.file(&arg(0), text(0)),
             Intrinsic::Flist => self.flist(&arg(0)),
 
             Intrinsic::Isfile => Ok(self.isfile(&arg(0)).into()),
@@ -292,10 +308,16 @@ impl Evaluator<'_> {
             Intrinsic::Ref => self.ref_text(&arg(0)),
             Intrinsic::Hascall => Ok(self.hascall(arg(0), text(1)).into()),
             Intrinsic::Crash => self.crash(arg(0)),
-            Intrinsic::Icon => self.icon(params, args),
-            Intrinsic::Sound => self.sound(params, args),
-            Intrinsic::Matrix => self.dm_matrix(positional()),
-            Intrinsic::Regex => self.regex(&positional()),
+            Intrinsic::ValuesSum => Ok(self.values_sum(&arg(0))),
+            Intrinsic::ValuesProduct => Ok(self.values_product(&arg(0))),
+            Intrinsic::ValuesDot => Ok(self.values_dot(&arg(0), &arg(1))),
+            Intrinsic::ValuesCutUnder | Intrinsic::ValuesCutOver => {
+                self.values_cut(intrinsic, &arg(0), &arg(1), arg(2).truthy())
+            },
+            Intrinsic::CtorIcon => self.icon(params, args),
+            Intrinsic::CtorSound => self.sound(params, args),
+            Intrinsic::CtorMatrix => self.dm_matrix(positional()),
+            Intrinsic::CtorRegex => self.regex(&positional()),
 
             Intrinsic::Trimtext => self.trimtext(text(0)),
             Intrinsic::Ckey | Intrinsic::CkeyEx => self.ckey(intrinsic, text(0)),
@@ -320,7 +342,8 @@ impl Evaluator<'_> {
             Intrinsic::Isnan => self.isnan(&arg(0)),
             Intrinsic::Isinf => self.isinf(&arg(0)),
 
-            Intrinsic::Alist => self.dm_alist(&args),
+            // codegen turns `alist(...)` into `Op::MakeAlist`
+            Intrinsic::CtorAlist => Err(self.fault(FaultKind::Unsupported(name.into()))),
 
             Intrinsic::Alert
             | Intrinsic::Astype
@@ -339,14 +362,14 @@ impl Evaluator<'_> {
             | Intrinsic::DmDbQuote
             | Intrinsic::DmDbRowCount
             | Intrinsic::DmDbRowsAffected
-            | Intrinsic::Filter
+            | Intrinsic::CtorFilter
             | Intrinsic::Ftime
             | Intrinsic::GetStepAway
             | Intrinsic::GetStepRand
             | Intrinsic::GetStepsTo
             | Intrinsic::GetStepTo
             | Intrinsic::GetStepTowards
-            | Intrinsic::Generator
+            | Intrinsic::CtorGenerator
             | Intrinsic::Gradient
             | Intrinsic::Hearers
             | Intrinsic::HtmlDecode
@@ -357,7 +380,7 @@ impl Evaluator<'_> {
             | Intrinsic::LoadResource
             | Intrinsic::Md5
             | Intrinsic::Missile
-            | Intrinsic::Newlist
+            | Intrinsic::CtorNewlist
             | Intrinsic::NoiseHash
             | Intrinsic::NonspantextChar
             | Intrinsic::Nonspantext
@@ -365,7 +388,7 @@ impl Evaluator<'_> {
             | Intrinsic::Ohearers
             | Intrinsic::Output
             | Intrinsic::Oviewers
-            | Intrinsic::Pixloc
+            | Intrinsic::CtorPixloc
             | Intrinsic::RandSeed
             | Intrinsic::Refcount
             | Intrinsic::ReplacetextChar
@@ -389,12 +412,7 @@ impl Evaluator<'_> {
             | Intrinsic::Time2text
             | Intrinsic::UrlDecode
             | Intrinsic::UrlEncode
-            | Intrinsic::ValuesCutOver
-            | Intrinsic::ValuesCutUnder
-            | Intrinsic::ValuesDot
-            | Intrinsic::ValuesProduct
-            | Intrinsic::ValuesSum
-            | Intrinsic::Vector
+            | Intrinsic::CtorVector
             | Intrinsic::Viewers
             | Intrinsic::WalkAway
             | Intrinsic::WalkRand

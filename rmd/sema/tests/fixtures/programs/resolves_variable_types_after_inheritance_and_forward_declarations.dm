@@ -1,7 +1,12 @@
+/list
+	__demir_intrin = "List"
+/alist
+	__demir_intrin = "Alist"
 /datum/base
 	var/mob/target
 	var/list/items[2]
 	var/list/datum/material/materials
+	var/alist/pairs
 	var/title = null as text|null
 	var/choice = null as text|num|null
 	var/mob/nullable_target as null

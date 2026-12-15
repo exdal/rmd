@@ -4,7 +4,9 @@ use base::{
 };
 use rustc_hash::{FxHashMap, FxHasher};
 use std::{
+    cmp::Ordering,
     hash::{Hash, Hasher},
+    ops::Range,
     sync::Arc,
 };
 
@@ -12,6 +14,9 @@ use crate::{external::ExternalFunction, heap::ObjectId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ListId(pub u32);
+
+/// an item of a list and the value it is associated with
+pub(crate) type Entry = (GenericValue, Option<GenericValue>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IteratorId(pub u32);
@@ -284,9 +289,17 @@ impl ListData {
         list
     }
 
+    pub fn is_alist(&self) -> bool {
+        self.kind == ListKind::Alist
+    }
+
     pub fn replace(&mut self, entries: Vec<(GenericValue, Option<GenericValue>)>) {
-        self.entries = entries;
-        self.reindex();
+        self.index.clear();
+        self.entries.clear();
+        self.entries.reserve(entries.len());
+        for (key, value) in entries {
+            self.push(key, value);
+        }
     }
 
     pub fn reindex(&mut self) {
@@ -296,9 +309,83 @@ impl ListData {
         }
     }
 
+    /// each argument writes to its own position, so in `list("a" = 1, "a" = 2, "b")` the "b" is out of bounds
+    pub fn literal(arguments: impl IntoIterator<Item = (Option<GenericValue>, GenericValue)>) -> Option<Self> {
+        let mut list = Self::default();
+        for (position, (key, value)) in arguments.into_iter().enumerate() {
+            let index = match key {
+                None => position,
+                Some(GenericValue::Num(number)) => (number as usize).wrapping_sub(1),
+                Some(key) => {
+                    list.set(key, value);
+                    continue;
+                },
+            };
+
+            if index == list.entries.len() {
+                list.push(value, None);
+            } else {
+                list.set_item(index, value)?;
+            }
+        }
+
+        Some(list)
+    }
+
+    /// an alist holds each key once, so `A += "a"` keeps its value and `A += list("a" = 9)` changes it
     pub fn push(&mut self, key: GenericValue, value: Option<GenericValue>) {
+        // `list() + alist(5 = 1)` keeps the 5 without its value
+        let value = value.filter(|_| self.is_alist() || !matches!(key, GenericValue::Num(_)));
+        let held = self.position(&key);
+        if value.is_some() && held.is_some() {
+            self.associate(&key, value.clone());
+        }
+
+        if self.is_alist() {
+            if held.is_none() {
+                self.append(key, Some(value.unwrap_or_default()));
+            }
+
+            return;
+        }
+
+        let value = value.or_else(|| self.entries.get(held?)?.1.clone());
+        self.append(key, value);
+    }
+
+    fn append(&mut self, key: GenericValue, value: Option<GenericValue>) {
         self.index.entry(key.hash_key()).or_default().push(self.entries.len());
         self.entries.push((key, value));
+    }
+
+    /// a value belongs to its key, so every copy of the key has the same one
+    pub fn associate(&mut self, key: &GenericValue, value: Option<GenericValue>) {
+        for index in self.index.get(&key.hash_key()).into_iter().flatten() {
+            if let Some((held, association)) = self.entries.get_mut(*index)
+                && held == key
+            {
+                association.clone_from(&value);
+            }
+        }
+    }
+
+    /// `L[key] = value`
+    pub fn set(&mut self, key: GenericValue, value: GenericValue) {
+        if self.contains(&key) {
+            self.associate(&key, Some(value));
+        } else {
+            self.push(key, Some(value));
+        }
+    }
+
+    /// `L[index + 1] = item`
+    pub fn set_item(&mut self, index: usize, item: GenericValue) -> Option<()> {
+        let value = self.position(&item).and_then(|held| self.entries.get(held)?.1.clone());
+        let replaced = std::mem::replace(self.entries.get_mut(index)?, (item, value));
+        forget_value(&mut self.entries, &replaced);
+        self.reindex();
+
+        Some(())
     }
 
     pub fn position(&self, key: &GenericValue) -> Option<usize> {
@@ -310,13 +397,6 @@ impl ListData {
     }
 
     pub fn get(&self, key: &GenericValue) -> GenericValue {
-        if let GenericValue::Num(n) = key {
-            return self
-                .entries
-                .get((*n as usize).wrapping_sub(1))
-                .map(|(v, _)| v.clone())
-                .unwrap_or_default();
-        }
         self.position(key)
             .and_then(|i| self.entries.get(i))
             .and_then(|(_, v)| v.clone())
@@ -326,6 +406,63 @@ impl ListData {
     pub fn contains(&self, value: &GenericValue) -> bool {
         self.position(value).is_some()
     }
+
+    /// the entries in the order a loop sees them
+    pub fn ordered(&self) -> Vec<Entry> {
+        let mut entries = self.entries.clone();
+        if self.is_alist() {
+            entries.sort_by(|(left, _), (right, _)| alist_order(left, right));
+        }
+
+        entries
+    }
+}
+
+/// an alist goes through null, texts, other keys and then numbers from low to high
+fn alist_order(left: &GenericValue, right: &GenericValue) -> Ordering {
+    // TODO: move this to somewhere global, I bet this is going to be used somewhere in the future
+    let group = |key: &GenericValue| match key {
+        GenericValue::Null => 0,
+        GenericValue::Text(_) => 1,
+        GenericValue::Num(_) => 3,
+        _ => 2,
+    };
+
+    match (left, right) {
+        (GenericValue::Num(left), GenericValue::Num(right)) => left.total_cmp(right),
+        _ => group(left).cmp(&group(right)),
+    }
+}
+
+/// removing one copy of a key takes the value away from the copies that are left
+pub(crate) fn forget_value(entries: &mut [Entry], removed: &Entry) {
+    if removed.1.is_none() {
+        return;
+    }
+
+    for (key, value) in entries {
+        if *key == removed.0 {
+            *value = None;
+        }
+    }
+}
+
+pub(crate) fn remove_range(entries: &mut Vec<Entry>, range: Range<usize>) {
+    let removed = entries.drain(range).collect::<Vec<_>>();
+    for entry in &removed {
+        forget_value(entries, entry);
+    }
+}
+
+pub(crate) fn remove_last(entries: &mut Vec<Entry>, item: &GenericValue) -> bool {
+    let Some(index) = entries.iter().rposition(|(key, _)| key == item) else {
+        return false;
+    };
+
+    let removed = entries.remove(index);
+    forget_value(entries, &removed);
+
+    true
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

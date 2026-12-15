@@ -732,7 +732,7 @@ fn fold_binary(op: BinaryOp, lhs: &Value, rhs: &Value) -> Option<Value> {
         _ => {},
     }
 
-    if matches!(lhs, Value::Null) && op == Add && number(rhs).is_none() {
+    if matches!(lhs, Value::Null) && op == Add {
         return Some(rhs.clone());
     }
 

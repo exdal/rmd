@@ -7,11 +7,20 @@ use base::{
     path::TreePath,
     types::Identifier,
 };
-use objtree::{ObjectTree, ProcDecl, TypeId};
+use objtree::{ObjectTree, TypeId};
+use prelude::Intrinsic;
 use rustc_hash::FxHashMap;
 
 pub(crate) trait Visitor {
     fn expression(&mut self, proc: &ProcContext, id: ExpressionId, expression: &Expression);
+}
+
+/// two checks in one walk
+impl<A: Visitor, B: Visitor> Visitor for (A, B) {
+    fn expression(&mut self, proc: &ProcContext, id: ExpressionId, expression: &Expression) {
+        self.0.expression(proc, id, expression);
+        self.1.expression(proc, id, expression);
+    }
 }
 
 pub(crate) enum DeclaredType {
@@ -35,12 +44,12 @@ impl ProcContext<'_> {
             .map_or(self.location, SourceLine::location)
     }
 
-    pub(crate) fn called_proc(&self, callee: ExpressionId) -> Option<&ProcDecl> {
+    pub(crate) fn called_intrinsic(&self, callee: ExpressionId) -> Option<Intrinsic> {
         let Some(Expression::Identifier(name)) = self.ast.get_expr(callee) else {
             return None;
         };
 
-        self.tree.proc_inherited(self.owner, name)
+        self.tree.proc_inherited(self.owner, name)?.intrinsic
     }
 
     pub(crate) fn declared_type(&self, expression: ExpressionId) -> DeclaredType {
@@ -91,29 +100,15 @@ impl ProcContext<'_> {
     }
 
     fn declared_as(&self, name: &Identifier, declared: Option<&TreePath>) -> DeclaredType {
-        match declared.and_then(|path| self.resolve_declared(path)) {
+        match declared.and_then(|path| crate::list_type(self.tree, path).or_else(|| self.tree.id_of(path))) {
             Some(ty) => DeclaredType::Declared(ty),
             None => DeclaredType::Unknown(Some(name.clone())),
         }
     }
-
-    /// `var/list/mob/L` declares a list; the rest of the path only hints at its contents
-    fn resolve_declared(&self, path: &TreePath) -> Option<TypeId> {
-        if let Some(ty) = self.tree.id_of(path) {
-            return Some(ty);
-        }
-
-        let root = self
-            .tree
-            .id_of(&TreePath::new(vec![path.segments.first()?.clone()], true))?;
-        let roots = self.tree.roots();
-        let is_list = roots.list == Some(root) || roots.alist == Some(root);
-
-        is_list.then_some(root)
-    }
 }
 
-pub(crate) fn walk_procs(ast: &AST, tree: &ObjectTree, visitor: &mut impl Visitor) {
+/// every expression in the procs and the var initializers
+pub(crate) fn walk_expressions(ast: &AST, tree: &ObjectTree, visitor: &mut impl Visitor) {
     let mut walker = Walker {
         proc: ProcContext {
             ast,
@@ -125,6 +120,7 @@ pub(crate) fn walk_procs(ast: &AST, tree: &ObjectTree, visitor: &mut impl Visito
         visitor,
         pending: Vec::new(),
     };
+
     for declaration in &ast.declarations {
         walker.declaration(declaration, &TreePath::default());
     }
@@ -152,15 +148,10 @@ impl<V: Visitor> Walker<'_, '_, V> {
                 location,
                 ..
             } => {
-                let owner = prefix.concat(&TreePath::new(path.declaration_owner().to_vec(), path.absolute));
-                let Some(id) = self.proc.tree.id_of(&owner) else {
+                if !self.enter(prefix, path, *location) {
                     return;
-                };
+                }
 
-                self.proc.owner = id;
-                self.proc.location = *location;
-                self.proc.scopes.clear();
-                self.proc.scopes.push(FxHashMap::default());
                 for param in params {
                     self.expressions(param.default.into_iter().chain(param.in_list));
                     self.declare(&param.spec);
@@ -168,8 +159,38 @@ impl<V: Visitor> Walker<'_, '_, V> {
 
                 self.statements(body);
             },
-            Declaration::Proc { body: None, .. } | Declaration::Var { .. } | Declaration::Override { .. } => {},
+            Declaration::Var {
+                path,
+                initializer: Some(initializer),
+                location,
+                ..
+            } => {
+                if self.enter(prefix, path, *location) {
+                    self.expressions([*initializer]);
+                }
+            },
+            Declaration::Override { value, location, .. } => {
+                if self.enter(prefix, &TreePath::default(), *location) {
+                    self.expressions([*value]);
+                }
+            },
+            Declaration::Proc { body: None, .. } | Declaration::Var { initializer: None, .. } => {},
         }
+    }
+
+    /// starts on a declaration of its own, false when its type doesn't exist
+    fn enter(&mut self, prefix: &TreePath, path: &TreePath, location: Location) -> bool {
+        let owner = prefix.concat(&TreePath::new(path.declaration_owner().to_vec(), path.absolute));
+        let Some(id) = self.proc.tree.id_of(&owner) else {
+            return false;
+        };
+
+        self.proc.owner = id;
+        self.proc.location = location;
+        self.proc.scopes.clear();
+        self.proc.scopes.push(FxHashMap::default());
+
+        true
     }
 
     fn statements(&mut self, body: &[Statement]) {

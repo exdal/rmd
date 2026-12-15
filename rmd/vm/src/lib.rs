@@ -25,7 +25,7 @@ pub use error::{Fault, FaultKey, FaultKind, StackFrame, proc_name};
 pub use eval::Runtime;
 pub use external::ExternalAccess;
 pub use intrinsic::view_grid::{DEFAULT_VIEW_SIZE, clamp_view_size, view_box, view_span, visible_tiles};
-pub use prelude::Intrinsic;
+pub use prelude::{Intrinsic, IntrinsicType};
 pub use value::{AppearanceDelta, AppearanceLighting, GenericValue};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

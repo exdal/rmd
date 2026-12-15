@@ -707,6 +707,13 @@ impl Generator {
                 self.emit_register(callee);
                 self.emit_arguments(state, args)?;
             },
+            IrNode::FunctionCall { function, args }
+                if module.called_intrinsic(*function) == Some(Intrinsic::CtorAlist) =>
+            {
+                self.emit_op(Op::MakeAlist);
+                self.emit_register(state.register(id)?);
+                self.emit_arguments(state, args)?;
+            },
             IrNode::FunctionCall { function, args } => {
                 let function = self
                     .function_ids

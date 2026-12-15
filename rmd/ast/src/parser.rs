@@ -2119,20 +2119,28 @@ impl<'a, 't> Parser<'a, 't> {
         Ok(args)
     }
 
-    fn argument_from_expression(&self, expression: ExpressionId) -> Argument {
-        match self.expressions.get(expression.index()) {
-            Some(Expression::Assign {
-                kind: AssignmentKind::Assign,
-                lhs_expr,
-                rhs_expr,
-            }) => Argument {
-                key: Some(*lhs_expr),
-                value: Some(*rhs_expr),
-            },
-            _ => Argument {
+    fn argument_from_expression(&mut self, expression: ExpressionId) -> Argument {
+        let Some(&Expression::Assign {
+            kind: AssignmentKind::Assign,
+            lhs_expr,
+            rhs_expr,
+        }) = self.expressions.get(expression.index())
+        else {
+            return Argument {
                 key: None,
                 value: Some(expression),
-            },
+            };
+        };
+
+        // `list(null = 1)` has the key "null", like any other bare word
+        let key = match self.expressions.get(lhs_expr.index()) {
+            Some(Expression::Literal(Literal::Null)) => self.make_expr(Expression::Identifier("null".into())),
+            _ => lhs_expr,
+        };
+
+        Argument {
+            key: Some(key),
+            value: Some(rhs_expr),
         }
     }
 

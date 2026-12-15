@@ -324,7 +324,7 @@ impl Cursor<'_> {
                     }
                 },
             },
-            Op::MakeList => {
+            Op::MakeList | Op::MakeAlist => {
                 let destination = self.register()?;
                 let layout = self.argument_layout()?;
                 let _ = write!(output, " {destination}, {layout}");

@@ -90,6 +90,7 @@ byte_enum! {
         LoadStatic = 0x38,       // rD, static
         StoreStatic = 0x39,      // static, rS
         InitStatic = 0x3a,       // static, rS, writes rS only while the static is uninitialized
+        MakeAlist = 0x3b,        // rD, args
     }
 }
 

@@ -5,7 +5,7 @@ use base::{
     types::{Identifier, ProcKind, TypeSpec, Value, VarModifiers},
     vars,
 };
-use prelude::Intrinsic;
+use prelude::{Intrinsic, IntrinsicType};
 use std::collections::{HashMap, HashSet};
 
 pub struct ObjectTree {
@@ -13,6 +13,7 @@ pub struct ObjectTree {
     /// Keyed by path segments
     by_path: HashMap<Vec<Identifier>, TypeId>,
     roots: Roots,
+    intrinsic_types: [Option<TypeId>; IntrinsicType::COUNT],
     builtins: Builtins,
 }
 
@@ -114,12 +115,6 @@ pub struct Roots {
     pub mob: Option<TypeId>,
     pub turf: Option<TypeId>,
     pub area: Option<TypeId>,
-    pub world: Option<TypeId>,
-    pub list: Option<TypeId>,
-    pub alist: Option<TypeId>,
-    pub image: Option<TypeId>,
-    pub mutable_appearance: Option<TypeId>,
-    pub matrix: Option<TypeId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -216,12 +211,22 @@ impl ObjectTree {
             by_path: HashMap::from([(Vec::new(), TypeId::ROOT)]),
             types: vec![root],
             roots: Roots::default(),
+            intrinsic_types: [None; IntrinsicType::COUNT],
             builtins: Builtins::default(),
         }
     }
 
     pub fn roots(&self) -> Roots {
         self.roots
+    }
+
+    /// a type that the prelude marks with `__demir_intrin`
+    pub fn intrinsic_type(&self, ty: IntrinsicType) -> Option<TypeId> {
+        self.intrinsic_types[ty as usize]
+    }
+
+    pub fn set_intrinsic_type(&mut self, ty: IntrinsicType, id: TypeId) {
+        self.intrinsic_types[ty as usize] = Some(id);
     }
 
     pub fn builtins(&self) -> &Builtins {
@@ -328,12 +333,6 @@ impl ObjectTree {
             [mob] if mob.as_str() == "mob" => &mut self.roots.mob,
             [turf] if turf.as_str() == "turf" => &mut self.roots.turf,
             [area] if area.as_str() == "area" => &mut self.roots.area,
-            [world] if world.as_str() == "world" => &mut self.roots.world,
-            [list] if list.as_str() == "list" => &mut self.roots.list,
-            [alist] if alist.as_str() == "alist" => &mut self.roots.alist,
-            [image] if image.as_str() == "image" => &mut self.roots.image,
-            [appearance] if appearance.as_str() == "mutable_appearance" => &mut self.roots.mutable_appearance,
-            [matrix] if matrix.as_str() == "matrix" => &mut self.roots.matrix,
             [atom, movable] if atom.as_str() == "atom" && movable.as_str() == "movable" => &mut self.roots.movable,
             _ => return,
         };

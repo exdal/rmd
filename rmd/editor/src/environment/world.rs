@@ -5,6 +5,7 @@ use base::{
 
 use defines::SIDE_MAP;
 use objtree::{ObjectTree, TypeId};
+use vm::IntrinsicType;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Perspective {
@@ -16,8 +17,7 @@ pub enum Perspective {
 impl Perspective {
     fn new(tree: &ObjectTree) -> Self {
         let map_format = tree
-            .roots()
-            .world
+            .intrinsic_type(IntrinsicType::World)
             .and_then(|world| tree.var_inherited(world, &Identifier::from("map_format")))
             .and_then(|var| var.value.as_num());
 
@@ -44,8 +44,7 @@ pub struct BaseTile {
 impl World {
     pub fn new(tree: &ObjectTree) -> Self {
         let name = tree
-            .roots()
-            .world
+            .intrinsic_type(IntrinsicType::World)
             .and_then(|world| tree.var_inherited(world, &tree.builtins().name))
             .and_then(|var| var.value.as_text())
             .filter(|name| !name.is_empty())
@@ -72,8 +71,7 @@ impl BaseTile {
 
 fn default_path(tree: &ObjectTree, variable: &str, root: TypeId) -> Option<TreePath> {
     let configured = tree
-        .roots()
-        .world
+        .intrinsic_type(IntrinsicType::World)
         .and_then(|world| tree.var_inherited(world, &Identifier::from(variable)))
         .and_then(|var| match &var.value {
             Value::Path(path) => Some(path),
@@ -95,12 +93,14 @@ mod tests {
     };
 
     use objtree::{ObjectTree, VarDecl};
+    use vm::IntrinsicType;
 
     use super::{Perspective, World};
 
     fn tree_with_map_format(format: Option<f32>) -> ObjectTree {
         let mut tree = ObjectTree::new();
         let id = tree.register(&TreePath::parse("/world"), Location::default());
+        tree.set_intrinsic_type(IntrinsicType::World, id);
         if let Some(format) = format {
             let name = Identifier::from("map_format");
             tree.get_mut(id).unwrap().vars.insert(

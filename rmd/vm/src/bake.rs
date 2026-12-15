@@ -18,7 +18,8 @@ use codegen::Module;
 use objtree::{ObjectTree, TypeId};
 
 use crate::{
-    AppearanceDelta, AppearanceLighting, Diagnostics, Fault, FaultKind, GenericValue, IconStates, Limits, Runtime,
+    AppearanceDelta, AppearanceLighting, Diagnostics, Fault, FaultKind, GenericValue, IconStates, IntrinsicType,
+    Limits, Runtime,
     eval::Evaluator,
     heap::{Heap, Object, ObjectId},
     lighting::{LightSource, LightingAtom, direction_angle, parse_color},
@@ -1848,8 +1849,7 @@ fn finite_or(value: f32, default: f32) -> f32 {
 
 fn world_icon_size(tree: &ObjectTree) -> f32 {
     let size = tree
-        .roots()
-        .world
+        .intrinsic_type(IntrinsicType::World)
         .and_then(|world| tree.var_inherited(world, &tree.builtins().icon_size))
         .and_then(|variable| variable.value.as_num())
         .unwrap_or(32.0);

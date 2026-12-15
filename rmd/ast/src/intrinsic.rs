@@ -1,5 +1,7 @@
 use crate::{AST, Expression, Literal, SettingMode, Statement};
 
+pub const INTRINSIC_MARKER: &str = "__demir_intrin";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntrinsicMarkerError {
     Duplicate,
@@ -10,7 +12,7 @@ pub fn intrinsic_marker(ast: &AST, body: &[Statement]) -> Result<Option<String>,
     let markers = body
         .iter()
         .filter_map(|statement| match statement {
-            Statement::Setting { name, mode, value } if name.as_str() == "__demir_intrin" => Some((*mode, *value)),
+            Statement::Setting { name, mode, value } if name.as_str() == INTRINSIC_MARKER => Some((*mode, *value)),
             _ => None,
         })
         .collect::<Vec<_>>();

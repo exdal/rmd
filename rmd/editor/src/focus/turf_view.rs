@@ -4,7 +4,7 @@ use base::{
     coord::Coord,
     types::{Identifier, Value},
 };
-use vm::{DEFAULT_VIEW_SIZE, clamp_view_size, view_box, view_span, visible_tiles, world::Position};
+use vm::{DEFAULT_VIEW_SIZE, IntrinsicType, clamp_view_size, view_box, view_span, visible_tiles, world::Position};
 
 use crate::{
     bake::Bake,
@@ -61,8 +61,7 @@ fn static_turf_view(environment: &Environment, map: MapView<'_>, origin: Coord) 
     let turf = tree.roots().turf;
     let map_size = map.size();
     let world_view = tree
-        .roots()
-        .world
+        .intrinsic_type(IntrinsicType::World)
         .and_then(|world| tree.var_inherited(world, &Identifier::from("view")));
     let size = match world_view.map(|var| &var.value) {
         Some(Value::Num(distance)) => view_span(*distance),

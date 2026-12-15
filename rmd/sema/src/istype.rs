@@ -5,11 +5,11 @@ use prelude::Intrinsic;
 use crate::{
     Analyzer,
     error::{SemaError, SemaErrorKind},
-    walk::{self, DeclaredType, ProcContext, Visitor},
+    walk::{DeclaredType, ProcContext, Visitor},
 };
 
 #[derive(Default)]
-struct ImplicitIstype {
+pub(crate) struct ImplicitIstype {
     rewrites: Vec<(ExpressionId, TypeId)>,
     errors: Vec<SemaError>,
 }
@@ -20,10 +20,7 @@ impl Visitor for ImplicitIstype {
             return;
         };
 
-        let is_istype = proc
-            .called_proc(*callee)
-            .is_some_and(|called| called.intrinsic == Some(Intrinsic::Istype));
-        if !is_istype {
+        if proc.called_intrinsic(*callee) != Some(Intrinsic::Istype) {
             return;
         }
 
@@ -48,9 +45,7 @@ impl Visitor for ImplicitIstype {
 }
 
 impl Analyzer<'_> {
-    pub(crate) fn resolve_implicit_istype(&mut self) {
-        let mut pass = ImplicitIstype::default();
-        walk::walk_procs(self.ast, &self.tree, &mut pass);
+    pub(crate) fn resolve_implicit_istype(&mut self, pass: ImplicitIstype) {
         self.errors.extend(pass.errors);
 
         let ast = &mut *self.ast;

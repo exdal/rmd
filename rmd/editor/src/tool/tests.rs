@@ -1705,6 +1705,7 @@ fn region_moves_are_overlap_safe_and_replace_every_destination_tile() {
 fn region_moves_restore_configured_world_turf_and_area() {
     let mut tree = tree();
     let world_id = tree.register(&TreePath::parse("/world"), Location::default());
+    tree.set_intrinsic_type(vm::IntrinsicType::World, world_id);
     for (name, path) in [("turf", "/turf/open/space"), ("area", "/area/space")] {
         tree.get_mut(world_id).unwrap().vars.insert(
             name.into(),

@@ -36,6 +36,10 @@ mod tests {
         assert_eq!("ImguiEndPopup".parse::<Intrinsic>().unwrap(), Intrinsic::ImguiEndPopup);
         assert_eq!("ListAdd".parse::<Intrinsic>().unwrap(), Intrinsic::ListAdd);
         assert!("Bogus".parse::<Intrinsic>().is_err());
+
+        assert_eq!("Matrix".parse::<IntrinsicType>().unwrap(), IntrinsicType::Matrix);
+        assert_eq!("List".parse::<IntrinsicType>().unwrap(), IntrinsicType::List);
+        assert!("CtorMatrix".parse::<IntrinsicType>().is_err());
     }
 
     #[test]

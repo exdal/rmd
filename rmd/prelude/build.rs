@@ -28,36 +28,45 @@ fn main() {
         Path::new("demir.dm"),
         Path::new("imgui.dm"),
     ];
-    let mut declarations = Vec::new();
+    let mut procs = Vec::new();
+    let mut types = Vec::new();
     for source in sources {
-        declarations.extend(read_declarations(source));
+        read_declarations(source, &mut procs, &mut types);
     }
 
-    validate(&declarations);
+    let mut generated = intrinsic_enum("Intrinsic", &procs);
+    generated.push_str(&intrinsic_enum("IntrinsicType", &types));
 
-    let mut generated = String::from("#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum Intrinsic {\n");
-    for declaration in &declarations {
+    fs::write(out_dir.join("intrinsic.rs"), generated).expect("write generated intrinsic enums");
+}
+
+fn intrinsic_enum(name: &str, declarations: &[Declaration]) -> String {
+    validate(declarations);
+
+    let mut generated = format!("#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum {name} {{\n");
+    for declaration in declarations {
         generated.push_str(&format!("    {},\n", declaration.name));
     }
-    generated.push_str(
-        "}\n\nimpl std::fmt::Display for Intrinsic {\n\tfn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> \
-         std::fmt::Result {\n\t\twrite!(formatter, \"{self:?}\")\n\t}\n}\n",
-    );
+    generated.push_str(&format!(
+        "}}\n\nimpl {name} {{\n    pub const COUNT: usize = {};\n}}\n\nimpl std::fmt::Display for {name} {{\n\tfn \
+         fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n\t\twrite!(formatter, \
+         \"{{self:?}}\")\n\t}}\n}}\n",
+        declarations.len()
+    ));
 
-    let mut from_str = String::from(
-        "impl std::str::FromStr for Intrinsic {\n    type Err = String;\n\n    fn from_str(text: &str) -> \
-         Result<Self, Self::Err> {\n        match text {\n",
-    );
-    for declaration in &declarations {
-        from_str.push_str(&format!(
+    generated.push_str(&format!(
+        "impl std::str::FromStr for {name} {{\n    type Err = String;\n\n    fn from_str(text: &str) -> Result<Self, \
+         Self::Err> {{\n        match text {{\n"
+    ));
+    for declaration in declarations {
+        generated.push_str(&format!(
             "            {:?} => Ok(Self::{}),\n",
             declaration.name, declaration.name
         ));
     }
-    from_str.push_str("            unknown => Err(unknown.to_owned()),\n        }\n    }\n}\n");
-    generated.push_str(&from_str);
+    generated.push_str("            unknown => Err(unknown.to_owned()),\n        }\n    }\n}\n");
 
-    fs::write(out_dir.join("intrinsic.rs"), generated).expect("write generated intrinsic enum");
+    generated
 }
 
 fn version_defines(path: &Path) -> String {
@@ -78,11 +87,10 @@ fn version_defines(path: &Path) -> String {
     format!("#define DM_VERSION {version}\n#define DM_BUILD {build}\n")
 }
 
-fn read_declarations(path: &Path) -> Vec<Declaration> {
+fn read_declarations(path: &Path, procs: &mut Vec<Declaration>, types: &mut Vec<Declaration>) {
     let source = fs::read_to_string(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     let mut owner = String::new();
     let mut pending_proc: Option<(String, String, usize)> = None;
-    let mut declarations = Vec::new();
 
     for (index, raw) in source.lines().enumerate() {
         let line_number = index + 1;
@@ -98,14 +106,31 @@ fn read_declarations(path: &Path) -> Vec<Declaration> {
             continue;
         }
 
-        if let Some(name) = intrinsic_name(trimmed, path, line_number) {
+        // `__demir_intrin = "Matrix"`
+        if indent == 1
+            && !owner.is_empty()
+            && let Some(name) = intrinsic_name(trimmed, path, line_number)
+        {
+            types.push(Declaration {
+                name,
+                file: path.to_path_buf(),
+                line: line_number,
+            });
+            continue;
+        }
+
+        // `set __demir_intrin = "CtorMatrix"`
+        let setting = trimmed
+            .strip_prefix("set")
+            .filter(|setting| setting.starts_with(char::is_whitespace));
+        if let Some(name) = setting.and_then(|setting| intrinsic_name(setting, path, line_number)) {
             let Some((_, _, proc_line)) = pending_proc.take() else {
                 panic!(
                     "{}:{line_number}: intrinsic marker is not attached to a procedure",
                     path.display()
                 );
             };
-            declarations.push(Declaration {
+            procs.push(Declaration {
                 name,
                 file: path.to_path_buf(),
                 line: proc_line,
@@ -116,17 +141,10 @@ fn read_declarations(path: &Path) -> Vec<Declaration> {
         pending_proc =
             procedure_name(trimmed, indent, &owner).map(|(proc_owner, name)| (proc_owner, name, line_number));
     }
-
-    declarations
 }
 
 fn intrinsic_name(line: &str, path: &Path, line_number: usize) -> Option<String> {
-    let after_set = line.strip_prefix("set")?;
-    if !after_set.starts_with(char::is_whitespace) {
-        return None;
-    }
-
-    let after_name = after_set.trim_start().strip_prefix("__demir_intrin")?;
+    let after_name = line.trim_start().strip_prefix("__demir_intrin")?;
     if after_name.starts_with(|character: char| character.is_ascii_alphanumeric() || character == '_') {
         return None;
     }

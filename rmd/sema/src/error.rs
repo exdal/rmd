@@ -8,11 +8,15 @@ pub enum SemaErrorKind {
     DuplicateVar(Identifier),
     DuplicateProc(Identifier),
     UnknownParentType(TreePath),
+    IllegalParentType(TreePath),
+    ListDerivedType { list: Identifier, name: Identifier },
     CircularInheritance(TreePath),
     InvalidIntrinsic,
     UnknownIntrinsic(String),
     DuplicateIntrinsic,
     UnknownVarType(Option<Identifier>),
+    NumberListKey,
+    MisplacedArglist,
 }
 
 impl std::fmt::Display for SemaErrorKind {
@@ -23,12 +27,16 @@ impl std::fmt::Display for SemaErrorKind {
             Self::DuplicateVar(n) => write!(f, "var '{n}' is declared twice"),
             Self::DuplicateProc(n) => write!(f, "proc '{n}' is declared twice"),
             Self::UnknownParentType(p) => write!(f, "unknown parent_type '{p}'"),
+            Self::IllegalParentType(p) => write!(f, "illegal parent_type '{p}'"),
+            Self::ListDerivedType { list, name } => write!(f, "{name}: {list} derived types are not supported"),
             Self::CircularInheritance(p) => write!(f, "circular inheritance at '{p}'"),
             Self::InvalidIntrinsic => write!(f, "intrinsic marker must be a text literal"),
             Self::UnknownIntrinsic(name) => write!(f, "intrinsic '{name}' is not declared by the prelude"),
             Self::DuplicateIntrinsic => write!(f, "procedure has more than one intrinsic marker"),
             Self::UnknownVarType(Some(name)) => write!(f, "{name}: unknown variable type"),
             Self::UnknownVarType(None) => write!(f, "unknown variable type"),
+            Self::NumberListKey => write!(f, "list: numbers are not allowed as list keys except in alist()"),
+            Self::MisplacedArglist => write!(f, "arglist() cannot be used in a list() or alist()"),
         }
     }
 }

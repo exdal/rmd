@@ -613,18 +613,21 @@ impl Module {
         self.procs.get(id.0 as usize)
     }
 
+    /// the intrinsic behind a call's `function`
+    pub fn called_intrinsic(&self, function: IrNodeId) -> Option<Intrinsic> {
+        match self.node(function)? {
+            IrNode::Function(proc) => self.proc(*proc)?.intrinsic,
+            _ => None,
+        }
+    }
+
     pub fn calls_intrinsic(&self, intrinsics: &[Intrinsic]) -> bool {
         self.nodes.iter().any(|node| {
             let IrNode::FunctionCall { function, .. } = node else {
                 return false;
             };
 
-            let Some(IrNode::Function(proc)) = self.node(*function) else {
-                return false;
-            };
-
-            self.proc(*proc)
-                .and_then(|procedure| procedure.intrinsic)
+            self.called_intrinsic(*function)
                 .is_some_and(|intrinsic| intrinsics.contains(&intrinsic))
         })
     }

@@ -1,8 +1,14 @@
-use base::{path::TreePath, types::Identifier, vars};
+use base::{types::Identifier, vars};
+use codegen::opcode::Binary;
 
 use objtree::TypeId;
 
-use crate::{Fault, FaultKind, GenericValue, Intrinsic, eval::Evaluator, heap::ObjectId, value::ListId};
+use crate::{
+    Fault, FaultKind, GenericValue, Intrinsic, IntrinsicType,
+    eval::Evaluator,
+    heap::{Object, ObjectId},
+    value::{Entry, ListData, ListId, remove_last, remove_range},
+};
 
 type Result<T> = std::result::Result<T, Fault>;
 
@@ -12,6 +18,7 @@ impl Evaluator<'_> {
         for value in args {
             if let GenericValue::Path(path) = value
                 && let Some(ty) = self.tree.id_of(&path)
+                && !self.is_list_type(ty)
             {
                 let descendants = self.tree.descendants(ty);
                 self.reserve(descendants.len())?;
@@ -30,6 +37,13 @@ impl Evaluator<'_> {
         self.list(entries)
     }
 
+    /// `typesof(/list)` is empty
+    fn is_list_type(&self, ty: TypeId) -> bool {
+        [IntrinsicType::List, IntrinsicType::Alist]
+            .into_iter()
+            .any(|list| self.tree.intrinsic_type(list) == Some(ty))
+    }
+
     pub(crate) fn is_root_type(&self, value: &GenericValue, root: Option<TypeId>) -> bool {
         value
             .object()
@@ -37,27 +51,32 @@ impl Evaluator<'_> {
             .is_some_and(|o| root.is_some_and(|r| self.tree.is_subtype_of(o.ty, r)))
     }
 
+    pub(crate) fn alloc_intrinsic(&mut self, ty: IntrinsicType) -> Result<ObjectId> {
+        let id = self
+            .tree
+            .intrinsic_type(ty)
+            .ok_or_else(|| self.fault(FaultKind::MissingVariable(ty.to_string())))?;
+        self.reserve(1)?;
+
+        self.runtime
+            .heap
+            .alloc_object(Object::new(id))
+            .map_err(|kind| self.fault(kind))
+    }
+
     pub fn appearance_object(
         &mut self, intrinsic: Intrinsic, target: Option<ObjectId>, params: &[Identifier],
         args: Vec<(Option<Identifier>, GenericValue)>,
     ) -> Result<GenericValue> {
-        let (path, root, image) = match intrinsic {
-            Intrinsic::Image | Intrinsic::ImageNew => ("/image", self.tree.roots().image, true),
-            Intrinsic::MutableAppearance => ("/mutable_appearance", self.tree.roots().mutable_appearance, false),
+        let (ty, image) = match intrinsic {
+            Intrinsic::CtorImage | Intrinsic::ImageNew => (IntrinsicType::Image, true),
+            Intrinsic::CtorMutableAppearance => (IntrinsicType::MutableAppearance, false),
             _ => return Err(self.fault(FaultKind::InvalidReference)),
         };
 
         let id = match target {
             Some(id) => id,
-            None => {
-                let ty = root.ok_or_else(|| self.fault(FaultKind::MissingVariable(path.into())))?;
-                self.reserve(1)?;
-
-                self.runtime
-                    .heap
-                    .alloc_object(crate::heap::Object::new(ty))
-                    .map_err(|e| self.fault(e))?
-            },
+            None => self.alloc_intrinsic(ty)?,
         };
 
         let mut positional = 0;
@@ -88,17 +107,8 @@ impl Evaluator<'_> {
     }
 
     /// `image(icon('x.dmi'))` takes the icon, where `image(atom)` copies the atom's appearance
-    fn is_icon_datum(&self, value: &GenericValue) -> bool {
-        let GenericValue::Object(id) = value else {
-            return false;
-        };
-
-        let icon = self.tree.id_of(&TreePath::parse("/icon"));
-        self.runtime
-            .heap
-            .object(*id)
-            .zip(icon)
-            .is_some_and(|(object, icon)| self.tree.is_subtype_of(object.ty, icon))
+    pub(crate) fn is_icon_datum(&self, value: &GenericValue) -> bool {
+        self.is_root_type(value, self.tree.intrinsic_type(IntrinsicType::Icon))
     }
 
     pub fn list_builtin(&mut self, proc: Intrinsic, id: ListId, args: Vec<GenericValue>) -> Result<GenericValue> {
@@ -106,7 +116,7 @@ impl Evaluator<'_> {
             .runtime
             .heap
             .list(id)
-            .map(|l| l.entries.clone())
+            .map(ListData::ordered)
             .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
         self.charge(entries.len().max(1))?;
 
@@ -126,9 +136,8 @@ impl Evaluator<'_> {
                         if proc == Intrinsic::ListAdd {
                             self.reserve(1)?;
                             entries.push((value, assoc));
-                        } else if let Some(index) = entries.iter().position(|(v, _)| *v == value) {
-                            entries.remove(index);
-                            removed = true;
+                        } else {
+                            removed |= remove_last(&mut entries, &value);
                         }
                     }
                 }
@@ -154,25 +163,19 @@ impl Evaluator<'_> {
 
                 result = removed.into();
             },
-            Intrinsic::ListSplice => {
-                let start = index_arg(&args, 0, 1, len + 1);
-                let end = index_arg(&args, 1, 0, len + 1);
-                let mut inserted = Vec::new();
-                for arg in args.into_iter().skip(2) {
-                    let values = if matches!(arg, GenericValue::List(_) | GenericValue::ArgList(_)) {
-                        self.iter_values(arg)?
-                    } else {
-                        vec![(arg, None)]
-                    };
-                    inserted.extend(values);
-                }
+            Intrinsic::ListSplice if args.len() > 2 => {
+                let start = relative_index(position_arg(&args, 0, 1), len + 1);
+                let end = relative_index(position_arg(&args, 1, 0), len + 1);
+                let inserted = self.inserted_items(args.into_iter().skip(2));
                 self.reserve(inserted.len())?;
-                drop(entries.splice(start.min(end)..end, inserted));
+                remove_range(&mut entries, start.min(end)..start.max(end));
+                entries.splice(start.min(end)..start.min(end), inserted);
             },
             Intrinsic::ListFind => {
                 let value = args.first().cloned().unwrap_or_default();
-                let start = index_arg(&args, 1, 1, len + 1);
-                let end = index_arg(&args, 2, 0, len + 1);
+                let end = list_index(position_arg(&args, 2, 0), len, len).ok_or_else(|| self.out_of_bounds())?;
+                // a start outside of the list finds nothing
+                let start = list_index(position_arg(&args, 1, 0), 0, len).unwrap_or(end);
                 return Ok(entries
                     .get(start.min(end)..end)
                     .unwrap_or_default()
@@ -182,33 +185,32 @@ impl Evaluator<'_> {
                     .unwrap_or(0)
                     .into());
             },
-            Intrinsic::ListCopy | Intrinsic::ListCut => {
-                let start = index_arg(&args, 0, 1, len + 1);
-                let end = index_arg(&args, 1, 0, len + 1);
+            Intrinsic::ListCopy | Intrinsic::ListCut | Intrinsic::ListSplice => {
+                let start = list_index(position_arg(&args, 0, 0), 0, len).ok_or_else(|| self.out_of_bounds())?;
+                let end = list_index(position_arg(&args, 1, 0), len, len).ok_or_else(|| self.out_of_bounds())?;
                 if proc == Intrinsic::ListCopy {
                     return self.list(entries.get(start.min(end)..end).unwrap_or_default().to_vec());
                 }
-                entries.drain(start.min(end)..end);
+                remove_range(&mut entries, start.min(end)..end);
             },
             Intrinsic::ListInsert => {
-                let mut index = index_arg(&args, 0, 1, len + 1);
-                for arg in args.into_iter().skip(1) {
-                    let values = if matches!(arg, GenericValue::List(_) | GenericValue::ArgList(_)) {
-                        self.iter_values(arg)?
-                    } else {
-                        vec![(arg, None)]
-                    };
-                    self.reserve(values.len())?;
-                    for entry in values {
-                        entries.insert(index.min(entries.len()), entry);
-                        index += 1;
-                    }
+                if args.len() < 2 {
+                    return Err(self.fault(FaultKind::InvalidOperation("not enough arguments".into())));
                 }
+
+                // anything below 1 appends
+                let position = position_arg(&args, 0, 0).max(0);
+                let index = list_index(position, len, len).ok_or_else(|| self.out_of_bounds())?;
+                let inserted = self.inserted_items(args.into_iter().skip(1));
+                self.reserve(inserted.len())?;
+                // the position after the last new item
+                result = (index + inserted.len() + 1).into();
+                entries.splice(index..index, inserted);
             },
             Intrinsic::ListJoin => {
                 let delimiter = args.first().and_then(GenericValue::text).unwrap_or_default();
-                let start = index_arg(&args, 1, 1, len + 1);
-                let end = index_arg(&args, 2, 0, len + 1);
+                let start = relative_index(position_arg(&args, 1, 1), len + 1);
+                let end = relative_index(position_arg(&args, 2, 0), len + 1);
                 let mut output = String::new();
                 for (index, (v, _)) in entries.get(start.min(end)..end).unwrap_or_default().iter().enumerate() {
                     let value = self.text_of(v);
@@ -224,11 +226,11 @@ impl Evaluator<'_> {
                 return self.text(output);
             },
             Intrinsic::ListSwap => {
-                let a = index_arg(&args, 0, 1, len + 1);
-                let b = index_arg(&args, 1, 1, len + 1);
-                if a >= len || b >= len {
-                    return Err(self.fault(FaultKind::InvalidOperation("list index out of bounds".into())));
-                }
+                let item = |index| list_index(position_arg(&args, index, 0), len, len).filter(|index| *index < len);
+                let (Some(a), Some(b)) = (item(0), item(1)) else {
+                    return Err(self.out_of_bounds());
+                };
+
                 entries.swap(a, b);
             },
             _ => return Err(self.fault(FaultKind::Unsupported(format!("{proc} as a list proc")))),
@@ -238,22 +240,122 @@ impl Evaluator<'_> {
 
         Ok(result)
     }
+
+    /// `Insert` and `Splice` take a list's items without their values
+    fn inserted_items(&self, args: impl Iterator<Item = GenericValue>) -> Vec<Entry> {
+        args.flat_map(|arg| self.list_operand(arg))
+            .map(|(item, _)| (item, None))
+            .collect()
+    }
+}
+
+impl Evaluator<'_> {
+    /// Note: an alist has no order to work with, so anything that takes a position fails
+    pub fn alist_builtin(&mut self, proc: Intrinsic, id: ListId, args: Vec<GenericValue>) -> Result<GenericValue> {
+        match proc {
+            Intrinsic::AlistAdd => {
+                for arg in args {
+                    self.compound_binary(Binary::Add, GenericValue::List(id), arg)?;
+                }
+
+                Ok(GenericValue::Null)
+            },
+            Intrinsic::AlistRemove | Intrinsic::AlistRemoveAll => {
+                let mut result = 0;
+                for arg in args {
+                    let is_alist = matches!(arg, GenericValue::List(other) if self.is_alist(other));
+                    let len = self.list_len(id);
+                    self.compound_binary(Binary::Sub, GenericValue::List(id), arg)?;
+                    let removed = len - self.list_len(id);
+                    if proc == Intrinsic::AlistRemoveAll {
+                        result += removed;
+                    } else if removed > 0 {
+                        // `A.Remove(B)` counts the keys of another alist, anything else is 1
+                        result = if is_alist { removed } else { 1 };
+                    }
+                }
+
+                Ok(result.into())
+            },
+            Intrinsic::AlistCopy => {
+                self.check_whole_range(&args)?;
+                let entries = self.list_operand(GenericValue::List(id));
+
+                self.alist(entries)
+            },
+            Intrinsic::AlistSplice if args.len() > 2 => {
+                Err(self.fault(FaultKind::InvalidOperation("special list may not be spliced".into())))
+            },
+            Intrinsic::AlistCut | Intrinsic::AlistSplice => {
+                self.check_whole_range(&args)?;
+                self.list_mut(id)?.replace(Vec::new());
+
+                Ok(GenericValue::Null)
+            },
+            Intrinsic::AlistFind => {
+                let is_found = args
+                    .first()
+                    .is_some_and(|key| self.runtime.heap.list(id).is_some_and(|list| list.contains(key)));
+
+                Ok(is_found.into())
+            },
+            Intrinsic::AlistJoin => self.list_builtin(Intrinsic::ListJoin, id, args),
+            Intrinsic::AlistInsert => {
+                Err(self.fault(FaultKind::InvalidOperation("insert not allowed for this list".into())))
+            },
+            Intrinsic::AlistSwap => {
+                Err(self.fault(FaultKind::InvalidOperation("swap not allowed for this list".into())))
+            },
+            _ => Err(self.fault(FaultKind::Unsupported(format!("{proc} as an alist proc")))),
+        }
+    }
+
+    /// an alist has no order, so a range can only be all of it
+    fn check_whole_range(&self, args: &[GenericValue]) -> Result<()> {
+        let (start, end) = (position_arg(args, 0, 0), position_arg(args, 1, 0));
+        if matches!(start, 0 | 1) && end == 0 {
+            return Ok(());
+        }
+
+        Err(self.out_of_bounds())
+    }
+}
+
+/// a list proc ignores a position that isn't a number, `L.Copy(null)` is `L.Copy()`
+fn position_arg(args: &[GenericValue], index: usize, default: i32) -> i32 {
+    match args.get(index) {
+        Some(GenericValue::Num(position)) => *position as i32,
+        _ => default,
+    }
+}
+
+/// the index of a position from 1 to `len + 1`, where 0 stands for `default`
+fn list_index(position: i32, default: usize, len: usize) -> Option<usize> {
+    match usize::try_from(position).ok()? {
+        0 => Some(default),
+        position => (position <= len + 1).then(|| position - 1),
+    }
+}
+
+/// text procs count negative positions back from `end`, and never go out of bounds
+fn relative_index(position: i32, end: usize) -> usize {
+    let n = if position < 0 {
+        end as i64 + position as i64
+    } else if position == 0 {
+        end as i64
+    } else {
+        position as i64
+    };
+
+    (n.saturating_sub(1).max(0) as usize).min(end.saturating_sub(1))
 }
 
 pub(crate) fn index_arg(args: &[GenericValue], index: usize, default: i32, end: usize) -> usize {
-    let n = args
+    let position = args
         .get(index)
         .and_then(GenericValue::num)
         .map(|n| n as i32)
         .unwrap_or(default);
 
-    let n = if n < 0 {
-        end as i64 + n as i64
-    } else if n == 0 {
-        end as i64
-    } else {
-        n as i64
-    };
-
-    (n.saturating_sub(1).max(0) as usize).min(end.saturating_sub(1))
+    relative_index(position, end)
 }

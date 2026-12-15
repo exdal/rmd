@@ -7,7 +7,7 @@ use defines::{FLOAT_PLANE, RESET_ALPHA, RESET_COLOR, RESET_TRANSFORM, SOUTH};
 use objtree::{ObjectTree, TypeId};
 use prefab::Prefab;
 use ui::color::byte;
-use vm::matrix::Matrix;
+use vm::{IntrinsicType, matrix::Matrix};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Appearance {
@@ -212,8 +212,8 @@ pub fn resolve_delta(tree: &ObjectTree, id: TypeId, prefab: &Prefab, delta: &vm:
 
 /// `overlays += "edge"`
 pub fn resolve_overlay(tree: &ObjectTree, parent: &Appearance, delta: &vm::AppearanceDelta) -> Appearance {
-    let prefab = Prefab::new(base::path::TreePath::parse("/image"));
-    let id = tree.id_of(&prefab.path).unwrap_or(TypeId::ROOT);
+    let id = tree.intrinsic_type(IntrinsicType::Image).unwrap_or(TypeId::ROOT);
+    let prefab = Prefab::new(tree.get(id).map(|image| image.path.clone()).unwrap_or_default());
     let mut appearance = resolve_delta(tree, id, &prefab, delta);
 
     if appearance.icon.is_none() {
@@ -372,7 +372,8 @@ mod tests {
     #[test]
     fn overlays_apply_their_own_transform_before_their_parents() {
         let mut tree = ObjectTree::new();
-        tree.register(&TreePath::parse("/image"), Location::default());
+        let image = tree.register(&TreePath::parse("/image"), Location::default());
+        tree.set_intrinsic_type(IntrinsicType::Image, image);
         let parent = Appearance {
             transform: Matrix::translate(-4.0, -4.0),
             ..Default::default()

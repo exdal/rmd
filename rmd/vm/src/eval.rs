@@ -20,16 +20,18 @@ use codegen::{
 use objtree::{ObjectTree, TypeId};
 
 use crate::{
-    Fault, FaultKind, GenericValue, Limits, StackFrame,
+    Fault, FaultKind, GenericValue, IntrinsicType, Limits, StackFrame,
     bake::Placement,
     heap::{Heap, Object, ObjectId, Static},
     text::{self, Unit},
-    value::{IteratorId, ListData, ListId, ListKind, MAX_EXACT_INTEGER, ModifiedType, ProcRef, RangeValue, Src},
+    value::{
+        Entry, IteratorId, ListData, ListId, ListKind, MAX_EXACT_INTEGER, ModifiedType, ProcRef, RangeValue, Src,
+        forget_value, remove_last, remove_range,
+    },
     world::{Position, World},
 };
 
 type Result<T, E = Fault> = std::result::Result<T, E>;
-type Entry = (GenericValue, Option<GenericValue>);
 
 #[derive(Debug, Default)]
 pub struct Runtime {
@@ -138,7 +140,7 @@ impl Runtime {
             return Ok(world);
         }
 
-        let ty = tree.roots().world.unwrap_or(TypeId::ROOT);
+        let ty = tree.intrinsic_type(IntrinsicType::World).unwrap_or(TypeId::ROOT);
         let world = self.heap.alloc_object(Object::new(ty)).map_err(Fault::detached)?;
         self.world_object = Some(world);
 
@@ -195,49 +197,65 @@ impl Runtime {
             Value::Path(path) => GenericValue::Path(Box::new(path.clone())),
             Value::Unevaluated => return Err(FaultKind::Unsupported("nonconstant initializer".into())),
             Value::List(entries) => {
-                let entries = entries
+                let arguments = entries
                     .iter()
                     .map(|entry| {
-                        Ok((
-                            self.constant_inner(&entry.key, limits, depth + 1)?,
-                            entry
-                                .value
-                                .as_ref()
-                                .map(|value| self.constant_inner(value, limits, depth + 1))
-                                .transpose()?,
-                        ))
+                        let key = self.constant_inner(&entry.key, limits, depth + 1)?;
+
+                        Ok(match &entry.value {
+                            Some(value) => (Some(key), self.constant_inner(value, limits, depth + 1)?),
+                            None => (None, key),
+                        })
                     })
                     .collect::<std::result::Result<Vec<_>, FaultKind>>()?;
-                GenericValue::List(self.heap.alloc_list(ListData::new(entries))?)
+                let list = ListData::literal(arguments).ok_or_else(out_of_bounds)?;
+
+                GenericValue::List(self.heap.alloc_list(list)?)
             },
         })
     }
 }
 
-fn list_operation(
-    op: Binary, entries: &mut Vec<(GenericValue, Option<GenericValue>)>,
-    right: Vec<(GenericValue, Option<GenericValue>)>,
-) {
+fn out_of_bounds() -> FaultKind {
+    FaultKind::InvalidOperation("list index out of bounds".into())
+}
+
+/// every copy of an item counts: each one on the right pairs up with one on the left
+fn list_operation(op: Binary, entries: &mut Vec<Entry>, mut right: Vec<Entry>) {
     // TODO: THE VM SHOULD NOT HANDLE THIS PLEASE MOVE IT TO THE FUCKING SEMA
     match op {
         Binary::Add => entries.extend(right),
-        Binary::Sub => entries.retain(|(key, _)| !right.iter().any(|(value, _)| value == key)),
-        Binary::BitAnd => entries.retain(|(key, _)| right.iter().any(|(value, _)| value == key)),
-        Binary::BitOr => {
-            for entry in right {
-                if !entries.iter().any(|(value, _)| *value == entry.0) {
-                    entries.push(entry);
-                }
+        Binary::Sub => {
+            for (item, _) in right {
+                remove_last(entries, &item);
             }
         },
-        Binary::BitXor => {
-            for entry in right {
-                if entries.iter().any(|(value, _)| *value == entry.0) {
-                    entries.retain(|(value, _)| *value != entry.0);
-                } else {
-                    entries.push(entry);
-                }
+        Binary::BitAnd => {
+            let removed = entries
+                .extract_if(.., |(key, _)| !remove_last(&mut right, key))
+                .collect::<Vec<_>>();
+            for entry in &removed {
+                forget_value(entries, entry);
             }
+        },
+        Binary::BitOr => {
+            for (key, _) in entries.iter() {
+                remove_last(&mut right, key);
+            }
+
+            entries.extend(right);
+        },
+        Binary::BitXor => {
+            let mut added = right.clone();
+            for (key, _) in entries.iter() {
+                remove_last(&mut added, key);
+            }
+
+            for (key, _) in &right {
+                remove_last(entries, key);
+            }
+
+            entries.extend(added);
         },
         _ => {},
     }
@@ -496,11 +514,21 @@ impl<'a> Evaluator<'a> {
             .map_err(|kind| self.fault(kind))
     }
 
+    pub(crate) fn is_alist(&self, id: ListId) -> bool {
+        self.runtime.heap.list(id).is_some_and(ListData::is_alist)
+    }
+
+    pub(crate) fn list_len(&self, id: ListId) -> usize {
+        self.runtime.heap.list(id).map_or(0, |list| list.entries.len())
+    }
+
     fn embedded_text(&mut self, value: &GenericValue, is_leading: bool) -> String {
-        let GenericValue::Object(id) = value else {
-            return value.display();
+        let ty = match value {
+            GenericValue::Object(id) => self.receiver_type(Src::Object(*id)),
+            GenericValue::List(id) | GenericValue::ArgList(id) => self.receiver_type(Src::List(*id)),
+            _ => None,
         };
-        let Some(ty) = self.runtime.heap.object(*id).map(|object| object.ty) else {
+        let Some(ty) = ty else {
             return value.display();
         };
 
@@ -983,8 +1011,13 @@ impl<'a> Evaluator<'a> {
                     } else {
                         GenericValue::Null
                     };
-                    let args = self.arguments(frame)?;
-                    let value = self.new_object(ty, args)?;
+                    let value = if self.is_alist_type(&ty) {
+                        let args = self.written_arguments(frame)?;
+                        self.new_alist(args)?
+                    } else {
+                        let args = self.arguments(frame)?;
+                        self.new_object(ty, args)?
+                    };
                     self.set(frame, destination, value)?;
                 },
                 Op::ModifiedType => {
@@ -1005,6 +1038,12 @@ impl<'a> Evaluator<'a> {
                     let destination = self.register(frame)?;
                     let args = self.argument_values(frame)?;
                     let value = self.make_list(args)?;
+                    self.set(frame, destination, value)?;
+                },
+                Op::MakeAlist => {
+                    let destination = self.register(frame)?;
+                    let args = self.argument_values(frame)?;
+                    let value = self.make_alist(args)?;
                     self.set(frame, destination, value)?;
                 },
                 Op::Pick => {
@@ -1450,8 +1489,8 @@ impl Evaluator<'_> {
             Src::None => None,
             Src::Object(id) => self.runtime.heap.object(id).map(|object| object.ty),
             Src::List(id) => match self.runtime.heap.list(id)?.kind {
-                crate::value::ListKind::List | crate::value::ListKind::Vars(_) => self.tree.roots().list,
-                crate::value::ListKind::Alist => self.tree.roots().alist,
+                ListKind::List | ListKind::Vars(_) => self.tree.intrinsic_type(IntrinsicType::List),
+                ListKind::Alist => self.tree.intrinsic_type(IntrinsicType::Alist),
             },
         }
     }
@@ -1566,6 +1605,43 @@ impl Evaluator<'_> {
     }
 
     fn argument_values(&mut self, frame: &mut Frame) -> Result<Vec<(Option<GenericValue>, GenericValue)>> {
+        let written = self.written_arguments(frame)?;
+        if !written
+            .iter()
+            .any(|(_, value)| matches!(value, GenericValue::ArgList(_)))
+        {
+            return Ok(written);
+        }
+
+        let mut args = Vec::with_capacity(written.len());
+        for (key, value) in written {
+            let GenericValue::ArgList(id) = value else {
+                args.push((key, value));
+                continue;
+            };
+
+            let entries = self
+                .runtime
+                .heap
+                .list(id)
+                .map(ListData::ordered)
+                .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
+            self.charge(entries.len())?;
+            args.extend(
+                entries
+                    .into_iter()
+                    .map(|(entry, association)| match (entry, association) {
+                        (name, Some(value)) => (Some(name), value),
+                        (value, _) => (None, value),
+                    }),
+            );
+        }
+
+        Ok(args)
+    }
+
+    /// the arguments with an `arglist()` still in one piece
+    fn written_arguments(&mut self, frame: &mut Frame) -> Result<Vec<(Option<GenericValue>, GenericValue)>> {
         let count = self.u32(frame)? as usize;
         let mut args = Vec::with_capacity(count);
         for _ in 0..count {
@@ -1590,25 +1666,7 @@ impl Evaluator<'_> {
                 GenericValue::Omitted
             };
 
-            if let GenericValue::ArgList(id) = value {
-                let entries = self
-                    .runtime
-                    .heap
-                    .list(id)
-                    .map(|list| list.entries.clone())
-                    .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
-                self.charge(entries.len())?;
-                args.extend(
-                    entries
-                        .into_iter()
-                        .map(|(entry, association)| match (entry, association) {
-                            (name, Some(value)) => (Some(name), value),
-                            (value, _) => (None, value),
-                        }),
-                );
-            } else {
-                args.push((key, value));
-            }
+            args.push((key, value));
         }
 
         Ok(args)
@@ -1744,11 +1802,12 @@ impl Evaluator<'_> {
             },
             GenericValue::List(id) | GenericValue::ArgList(id) => {
                 let receiver = Src::List(id);
-                let proc = self
-                    .receiver_type(receiver)
-                    .and_then(|ty| self.find_proc(ty, &name))
-                    .ok_or_else(|| self.fault(FaultKind::MissingProc(format!("list.{name}"))))?;
-                Ok(GenericValue::Proc(ProcRef { src: receiver, proc }))
+
+                match self.receiver_type(receiver).and_then(|ty| self.find_proc(ty, &name)) {
+                    Some(proc) => Ok(GenericValue::Proc(ProcRef { src: receiver, proc })),
+                    None if method => Err(self.fault(FaultKind::MissingProc(format!("list.{name}")))),
+                    None => self.read_field(GenericValue::List(id), &name),
+                }
             },
             GenericValue::Global => {
                 let has_var = !method && self.tree.var_declaration(TypeId::ROOT, &name).is_some();
@@ -1781,13 +1840,7 @@ impl Evaluator<'_> {
         };
         if let Some(ty) = ty {
             match name.as_str() {
-                vars::TYPE => {
-                    return Ok(self
-                        .tree
-                        .get(ty)
-                        .map(|declaration| GenericValue::Path(Box::new(declaration.path.clone())))
-                        .unwrap_or_default());
-                },
+                vars::TYPE => return Ok(self.type_path(Some(ty))),
                 vars::PARENT_TYPE => return Ok(self.parent_path(ty)),
                 _ => {},
             }
@@ -1853,7 +1906,7 @@ impl Evaluator<'_> {
 
         let list = self.list(entries)?;
         if let GenericValue::List(list_id) = list {
-            self.list_mut(list_id)?.kind = crate::value::ListKind::Vars(id);
+            self.list_mut(list_id)?.kind = ListKind::Vars(id);
             self.vars_lists.insert(id, list_id);
         }
 
@@ -1881,11 +1934,7 @@ impl Evaluator<'_> {
                         .collect::<Vec<_>>();
                     self.list(values)?
                 },
-                vars::TYPE => self
-                    .world_type()
-                    .and_then(|ty| self.tree.get(ty))
-                    .map(|declaration| GenericValue::Path(Box::new(declaration.path.clone())))
-                    .unwrap_or_default(),
+                vars::TYPE => self.type_path(self.world_type()),
                 _ => {
                     let world = self
                         .runtime
@@ -1899,8 +1948,11 @@ impl Evaluator<'_> {
                 let global = self.runtime.global.map(GenericValue::Object).unwrap_or_default();
                 self.read_field(global, name)
             },
-            GenericValue::List(id) | GenericValue::ArgList(id) if key == vars::LEN => {
-                Ok((self.runtime.heap.list(id).map_or(0, |list| list.entries.len()) as f32).into())
+            GenericValue::List(id) | GenericValue::ArgList(id) => match key {
+                vars::LEN => Ok(self.list_len(id).into()),
+                vars::TYPE => Ok(self.type_path(self.receiver_type(Src::List(id)))),
+                vars::PARENT_TYPE | vars::TAG => Ok(GenericValue::Null),
+                _ => Err(self.fault(FaultKind::MissingVariable(format!("list.{key}")))),
             },
             GenericValue::Path(path) => {
                 let ty = self
@@ -1985,13 +2037,7 @@ impl Evaluator<'_> {
                             .map(GenericValue::Object)
                             .map_err(|kind| self.fault(kind));
                     },
-                    vars::TYPE => {
-                        return Ok(self
-                            .tree
-                            .get(object.ty)
-                            .map(|declaration| GenericValue::Path(Box::new(declaration.path.clone())))
-                            .unwrap_or_default());
-                    },
+                    vars::TYPE => return Ok(self.type_path(Some(object.ty))),
                     vars::PARENT_TYPE => return Ok(self.parent_path(object.ty)),
                     vars::LOC => return Ok(object.loc.map(GenericValue::Object).unwrap_or_default()),
                     vars::X | vars::Y | vars::Z if self.has_coordinates(object.ty) => {
@@ -2077,17 +2123,18 @@ impl Evaluator<'_> {
         }
     }
 
-    fn parent_path(&self, ty: TypeId) -> GenericValue {
-        self.tree
-            .get(ty)
-            .and_then(|declaration| declaration.parent)
-            .and_then(|parent| self.tree.get(parent))
+    fn type_path(&self, ty: Option<TypeId>) -> GenericValue {
+        ty.and_then(|ty| self.tree.get(ty))
             .map(|declaration| GenericValue::Path(Box::new(declaration.path.clone())))
             .unwrap_or_default()
     }
 
+    fn parent_path(&self, ty: TypeId) -> GenericValue {
+        self.type_path(self.tree.get(ty).and_then(|declaration| declaration.parent))
+    }
+
     fn world_type(&self) -> Option<TypeId> {
-        self.tree.roots().world
+        self.tree.intrinsic_type(IntrinsicType::World)
     }
 
     fn store_var(&mut self, id: ObjectId, name: Identifier, shared: Option<Static>, value: GenericValue) -> Result<()> {
@@ -2103,9 +2150,7 @@ impl Evaluator<'_> {
 
     /// `/datum/light` declares its own `x`, which only atoms and images derive from their location
     fn has_coordinates(&self, ty: TypeId) -> bool {
-        let roots = self.tree.roots();
-
-        [roots.atom, roots.image]
+        [self.tree.roots().atom, self.tree.intrinsic_type(IntrinsicType::Image)]
             .into_iter()
             .flatten()
             .any(|root| self.tree.is_subtype_of(ty, root))
@@ -2124,14 +2169,25 @@ impl Evaluator<'_> {
                 None => Ok(()),
             },
             GenericValue::List(id) | GenericValue::ArgList(id) if key == vars::LEN => {
-                let length = self.number(&value)?;
-                if length < 0.0 || !length.is_finite() {
-                    return Err(self.fault(FaultKind::InvalidOperation("invalid list length".into())));
+                // a negative length is 0
+                let length = value.num().unwrap_or_default() as usize;
+                if length != 0 && self.is_alist(id) {
+                    return Err(self.fault(FaultKind::InvalidOperation(
+                        "length of strict associative list can only be set to 0".into(),
+                    )));
                 }
-                self.reserve(length as usize)?;
+
+                self.reserve(length)?;
                 let list = self.list_mut(id)?;
-                list.entries.resize(length as usize, (GenericValue::Null, None));
+                if length < list.entries.len() {
+                    let end = list.entries.len();
+                    remove_range(&mut list.entries, length..end);
+                } else {
+                    list.entries.resize(length, (GenericValue::Null, None));
+                }
+
                 list.reindex();
+
                 Ok(())
             },
             GenericValue::Object(id) if key == vars::APPEARANCE => {
@@ -2210,43 +2266,35 @@ impl Evaluator<'_> {
             && let GenericValue::Text(name) = &key
         {
             self.write_field(GenericValue::Object(owner), Identifier::from(&**name), value.clone())?;
-            let list = self.list_mut(id)?;
-            if let Some(index) = list.position(&key)
-                && let Some(entry) = list.entries.get_mut(index)
-            {
-                entry.1 = Some(value);
-            }
+            self.list_mut(id)?.associate(&key, Some(value));
 
             return Ok(());
         }
 
-        if let GenericValue::Num(number) = key {
+        if let GenericValue::Num(number) = key
+            && !self.is_alist(id)
+        {
             let index = (number as usize).wrapping_sub(1);
-            let list = self.list_mut(id)?;
-            let Some(entry) = list.entries.get_mut(index) else {
-                return Err(self.fault(FaultKind::InvalidOperation("list index out of bounds".into())));
-            };
-            entry.0 = value;
-            entry.1 = None;
-            list.reindex();
-        } else {
-            self.reserve(1)?;
-            let list = self.list_mut(id)?;
-            if let Some(index) = list.position(&key) {
-                if let Some(entry) = list.entries.get_mut(index) {
-                    entry.1 = Some(value);
-                }
-            } else {
-                list.push(key, Some(value));
-            }
+
+            return self
+                .list_mut(id)?
+                .set_item(index, value)
+                .ok_or_else(|| self.out_of_bounds());
         }
+
+        self.reserve(1)?;
+        self.list_mut(id)?.set(key, value);
 
         Ok(())
     }
 
+    pub(crate) fn out_of_bounds(&self) -> Fault {
+        self.fault(out_of_bounds())
+    }
+
     fn vars_owner(&self, list: ListId) -> Option<ObjectId> {
         match self.runtime.heap.list(list)?.kind {
-            crate::value::ListKind::Vars(owner) => Some(owner),
+            ListKind::Vars(owner) => Some(owner),
             _ => None,
         }
     }
@@ -2260,20 +2308,36 @@ impl Evaluator<'_> {
         }
 
         match object {
-            GenericValue::Null => Ok(GenericValue::Null),
-            GenericValue::List(id) | GenericValue::ArgList(id) => self
-                .runtime
-                .heap
-                .list(id)
-                .map(|list| list.get(&key))
-                .ok_or_else(|| self.fault(FaultKind::InvalidReference)),
+            GenericValue::List(id) | GenericValue::ArgList(id) => {
+                let list = self
+                    .runtime
+                    .heap
+                    .list(id)
+                    .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
+
+                match key {
+                    GenericValue::Num(number) if !list.is_alist() => list
+                        .entries
+                        .get((number as usize).wrapping_sub(1))
+                        .map(|(item, _)| item.clone())
+                        .ok_or_else(|| self.out_of_bounds()),
+                    key => Ok(list.get(&key)),
+                }
+            },
             GenericValue::Text(text) => {
                 let index = self.number(&key)? as usize;
                 Ok(text::char_at(&text, index.wrapping_sub(1), Unit::Bytes)
                     .map(|character| character.to_string().into())
                     .unwrap_or_default())
             },
-            _ => Err(self.fault(FaultKind::InvalidReference)),
+            _ => {
+                let reason = match key {
+                    GenericValue::Num(_) => "cannot read from list",
+                    _ => "bad index",
+                };
+
+                Err(self.fault(FaultKind::InvalidOperation(reason.into())))
+            },
         }
     }
 }
@@ -2335,21 +2399,13 @@ impl Evaluator<'_> {
             return Ok(value);
         }
 
-        if left == GenericValue::Null && matches!(right, GenericValue::List(_)) && matches!(op, Add | BitOr) {
-            let GenericValue::List(id) = right else {
-                return Err(self.fault(FaultKind::InvalidReference));
-            };
-            let entries = self
-                .runtime
-                .heap
-                .list(id)
-                .map(|list| list.entries.clone())
-                .unwrap_or_default();
-            return self.list(entries);
-        }
-
-        if left == GenericValue::Null && op == Add && right.num().is_none() {
-            return Ok(right);
+        if left == GenericValue::Null {
+            // `null + L` is that same list, not a copy
+            match (op, &right) {
+                (Add, _) | (BitOr | BitXor, GenericValue::List(_)) => return Ok(right),
+                (BitAnd, GenericValue::List(_)) => return Ok(0.0.into()),
+                _ => {},
+            }
         }
 
         if matches!(left, GenericValue::Text(_)) && right == GenericValue::Null && op == Add {
@@ -2363,13 +2419,17 @@ impl Evaluator<'_> {
                 .runtime
                 .heap
                 .list(id)
-                .map(|list| list.entries.clone())
+                .map(ListData::ordered)
                 .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
 
-            let right = self.list_operand(right);
-            list_operation(op, &mut entries, right);
+            self.combine(op, id, &mut entries, right);
 
-            return self.list(entries);
+            // `alist + x` is another alist, `D.vars + x` is a plain list
+            return if self.is_alist(id) {
+                self.alist(entries)
+            } else {
+                self.list(entries)
+            };
         }
 
         if let (Some(left), Some(right)) = (left.text(), right.text()) {
@@ -2391,8 +2451,18 @@ impl Evaluator<'_> {
     }
 
     /// `L += x` changes `L` itself, so every alias of it sees the change
-    fn compound_binary(&mut self, op: Binary, left: GenericValue, right: GenericValue) -> Result<GenericValue> {
+    pub(crate) fn compound_binary(
+        &mut self, op: Binary, left: GenericValue, right: GenericValue,
+    ) -> Result<GenericValue> {
         let GenericValue::List(id) = left else {
+            // unlike `x = x | L`, `x |= L` needs `x` to be a list
+            if left == GenericValue::Null
+                && matches!(right, GenericValue::List(_))
+                && matches!(op, Binary::BitOr | Binary::BitXor)
+            {
+                return Err(self.fault(FaultKind::InvalidOperation("type mismatch: null and a list".into())));
+            }
+
             return self.binary(op, left, right);
         };
 
@@ -2406,8 +2476,8 @@ impl Evaluator<'_> {
             return self.binary(op, left, right);
         }
 
-        let right = self.list_operand(right);
-        if op == Binary::Add {
+        if op == Binary::Add && self.list_operator(op, id, &right) == op {
+            let right = self.list_operand(right);
             self.reserve(right.len())?;
             let list = self.list_mut(id)?;
             for (key, value) in right {
@@ -2417,23 +2487,43 @@ impl Evaluator<'_> {
             return Ok(GenericValue::List(id));
         }
 
-        let list = self.list_mut(id)?;
-        let mut entries = std::mem::take(&mut list.entries);
-        list_operation(op, &mut entries, right);
-        list.replace(entries);
+        let mut entries = self.list_operand(GenericValue::List(id));
+        self.combine(op, id, &mut entries, right);
+        self.list_mut(id)?.replace(entries);
 
         Ok(GenericValue::List(id))
     }
 
+    /// `entries OP right`, for the entries of the list `left`
+    fn combine(&self, op: Binary, left: ListId, entries: &mut Vec<Entry>, right: GenericValue) {
+        // `L ^ "a"` removes the first "a" where `L ^ list("a")` removes the last
+        if op == Binary::BitXor
+            && !matches!(right, GenericValue::List(_) | GenericValue::ArgList(_))
+            && let Some(index) = entries.iter().position(|(key, _)| *key == right)
+        {
+            remove_range(entries, index..index + 1);
+        } else {
+            let op = self.list_operator(op, left, &right);
+            list_operation(op, entries, self.list_operand(right));
+        }
+    }
+
+    /// `alist + alist` keeps the left value of a key they share, where `alist + list` takes the right one
+    fn list_operator(&self, op: Binary, left: ListId, right: &GenericValue) -> Binary {
+        match right {
+            GenericValue::List(right) if op == Binary::Add && self.is_alist(left) && self.is_alist(*right) => {
+                Binary::BitOr
+            },
+            _ => op,
+        }
+    }
+
     /// The entries `list OP value` combines with: a list's own, or the value alone
-    fn list_operand(&self, value: GenericValue) -> Vec<(GenericValue, Option<GenericValue>)> {
+    pub(crate) fn list_operand(&self, value: GenericValue) -> Vec<(GenericValue, Option<GenericValue>)> {
         match value {
-            GenericValue::List(id) | GenericValue::ArgList(id) => self
-                .runtime
-                .heap
-                .list(id)
-                .map(|list| list.entries.clone())
-                .unwrap_or_default(),
+            GenericValue::List(id) | GenericValue::ArgList(id) => {
+                self.runtime.heap.list(id).map(ListData::ordered).unwrap_or_default()
+            },
             value => vec![(value, None)],
         }
     }
@@ -2441,6 +2531,18 @@ impl Evaluator<'_> {
     fn equivalent(&self, left: &GenericValue, right: &GenericValue) -> bool {
         if left == right {
             return true;
+        }
+
+        if let (GenericValue::List(left), GenericValue::List(right)) = (left, right)
+            && let (Some(left), Some(right)) = (self.runtime.heap.list(*left), self.runtime.heap.list(*right))
+            && left.is_alist()
+            && right.is_alist()
+        {
+            return left.entries.len() == right.entries.len()
+                && left
+                    .entries
+                    .iter()
+                    .all(|(key, value)| right.contains(key) && Some(right.get(key)) == *value);
         }
 
         let (Some(left), Some(right)) = (self.equivalence_entries(left), self.equivalence_entries(right)) else {
@@ -2478,7 +2580,7 @@ impl Evaluator<'_> {
                 .runtime
                 .heap
                 .list(id)
-                .map(|list| list.entries.clone())
+                .map(ListData::ordered)
                 .ok_or_else(|| self.fault(FaultKind::InvalidReference))?,
             GenericValue::Object(id) => self
                 .runtime
@@ -2547,19 +2649,8 @@ impl Evaluator<'_> {
     }
 
     pub(crate) fn matches_type_id(&self, value: &GenericValue, ancestor: TypeId) -> bool {
-        let roots = self.tree.roots();
-        let is_list_root = roots.list == Some(ancestor);
-        if is_list_root || roots.alist == Some(ancestor) {
-            let (GenericValue::List(id) | GenericValue::ArgList(id)) = value else {
-                return false;
-            };
-
-            return is_list_root
-                || self
-                    .runtime
-                    .heap
-                    .list(*id)
-                    .is_some_and(|list| list.kind == ListKind::Alist);
+        if let GenericValue::List(id) | GenericValue::ArgList(id) = value {
+            return self.receiver_type(Src::List(*id)) == Some(ancestor);
         }
 
         value
@@ -2652,20 +2743,72 @@ impl Evaluator<'_> {
     }
 
     fn make_list(&mut self, args: Vec<(Option<GenericValue>, GenericValue)>) -> Result<GenericValue> {
-        let mut entries = Vec::new();
-        for (key, value) in args {
-            if let Some(key) = key {
-                if let Some((_, association)) = entries.iter_mut().find(|(entry, _)| *entry == key) {
-                    *association = Some(value);
-                } else {
-                    entries.push((key, Some(value)));
-                }
-            } else {
-                entries.push((value, None));
+        self.reserve(args.len().max(1))?;
+        let list = ListData::literal(args).ok_or_else(|| self.out_of_bounds())?;
+
+        self.runtime
+            .heap
+            .alloc_list(list)
+            .map(GenericValue::List)
+            .map_err(|kind| self.fault(kind))
+    }
+
+    /// `new /list(2, 3)` is a list of two lists of three
+    fn new_list(&mut self, sizes: &[GenericValue]) -> Result<GenericValue> {
+        let Some((size, inner)) = sizes.split_first() else {
+            return self.list(Vec::new());
+        };
+
+        let size = size.num().unwrap_or_default() as usize;
+        self.reserve(size)?;
+        let mut entries = vec![(GenericValue::Null, None); size];
+        if !inner.is_empty() {
+            for (item, _) in &mut entries {
+                *item = self.new_list(inner)?;
             }
         }
 
         self.list(entries)
+    }
+
+    fn is_alist_type(&self, ty: &GenericValue) -> bool {
+        let GenericValue::Path(path) = ty else {
+            return false;
+        };
+
+        self.tree
+            .intrinsic_type(IntrinsicType::Alist)
+            .is_some_and(|alist| self.tree.id_of(path) == Some(alist))
+    }
+
+    /// `new /alist` takes its items from an arglist, or from named arguments
+    fn new_alist(&mut self, args: Vec<(Option<GenericValue>, GenericValue)>) -> Result<GenericValue> {
+        let reason = match args.first() {
+            // anything after the arglist is ignored
+            Some((None, GenericValue::ArgList(id))) if !self.is_alist(*id) => {
+                let entries = self.list_operand(GenericValue::ArgList(*id));
+
+                return self.alist(entries);
+            },
+            Some((None, GenericValue::ArgList(_))) => "cannot read from list",
+            Some((None, _)) => "arglist required in new /alist()",
+            _ => return self.make_alist(args),
+        };
+
+        Err(self.fault(FaultKind::InvalidOperation(reason.into())))
+    }
+
+    /// `alist("a" = 1, "a")` ends with a null `a`
+    fn make_alist(&mut self, args: Vec<(Option<GenericValue>, GenericValue)>) -> Result<GenericValue> {
+        let entries = args
+            .into_iter()
+            .map(|(key, value)| match key {
+                Some(key) => (key, Some(value)),
+                None => (value, Some(GenericValue::Null)),
+            })
+            .collect();
+
+        self.alist(entries)
     }
 
     fn pick(&mut self, weighted: &[bool], operands: Vec<GenericValue>) -> Result<GenericValue> {
@@ -2688,7 +2831,7 @@ impl Evaluator<'_> {
             && !weighted[0]
             && let GenericValue::List(id) = &choices[0].1
         {
-            let length = self.runtime.heap.list(*id).map_or(0, |list| list.entries.len());
+            let length = self.list_len(*id);
             let index = (self.random() * length as f32) as usize;
 
             return Ok(self
@@ -2756,15 +2899,15 @@ impl Evaluator<'_> {
         self.fault(FaultKind::Thrown(description))
     }
 
+    /// BYOND does not call `/exception/New()` for errors that it raises itself
     pub(crate) fn throw_exception(&mut self, message: String) -> Fault {
-        let exception = self
-            .new_object(GenericValue::Path(Box::new(TreePath::parse("/exception"))), Vec::new())
-            .and_then(|exception| {
-                let name = self.text(message.clone())?;
-                self.write_field(exception.clone(), self.tree.builtins().name.clone(), name)?;
+        let exception = self.alloc_intrinsic(IntrinsicType::Exception).and_then(|id| {
+            let exception = GenericValue::Object(id);
+            let name = self.text(message)?;
+            self.write_field(exception.clone(), self.tree.builtins().name.clone(), name)?;
 
-                Ok(exception)
-            });
+            Ok(exception)
+        });
 
         match exception {
             Ok(exception) => self.throw(exception),
@@ -2789,43 +2932,17 @@ impl Evaluator<'_> {
             .tree
             .id_of(&path)
             .ok_or_else(|| self.fault(FaultKind::InvalidOperation(format!("unknown type {path}"))))?;
-        let roots = self.tree.roots();
-        if roots.list == Some(ty) {
-            let size = args
-                .first()
-                .map(|(_, value)| self.number(value))
-                .transpose()?
-                .unwrap_or(0.0);
-            if !size.is_finite() || size < 0.0 {
-                return Err(self.fault(FaultKind::InvalidOperation("invalid list length".into())));
-            }
-            let size = size as usize;
-            self.reserve(size)?;
-            let value = self.list(vec![(GenericValue::Null, None); size])?;
-            if let GenericValue::List(id) = &value
-                && let Some(proc) = self.find_proc(ty, &"New".into())
-            {
-                self.call_function_for_proc(proc, Src::List(*id), None, args)?;
-            }
-            return Ok(value);
+        if self.tree.intrinsic_type(IntrinsicType::List) == Some(ty) {
+            let sizes = args.into_iter().map(|(_, size)| size).collect::<Vec<_>>();
+
+            return self.new_list(&sizes);
         }
 
-        if roots.alist == Some(ty) {
-            let entries = match args.first().map(|(_, value)| value.clone()) {
-                Some(value @ (GenericValue::List(_) | GenericValue::ArgList(_))) => self.iter_values(value)?,
-                _ => Vec::new(),
-            };
-            self.reserve(entries.len())?;
-            let value = self.alist(entries)?;
-            if let GenericValue::List(id) = &value
-                && let Some(proc) = self.find_proc(ty, &"New".into())
-            {
-                self.call_function_for_proc(proc, Src::List(*id), None, args)?;
-            }
-            return Ok(value);
-        }
-
-        let is_turf = roots.turf.is_some_and(|turf| self.tree.is_subtype_of(ty, turf));
+        let is_turf = self
+            .tree
+            .roots()
+            .turf
+            .is_some_and(|turf| self.tree.is_subtype_of(ty, turf));
         let replaced = args
             .first()
             .and_then(|(_, value)| value.object())

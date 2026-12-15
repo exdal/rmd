@@ -186,6 +186,7 @@
 // Appearance holders
 
 /image
+	__demir_intrin = "Image"
 	parent_type = /datum
 	var/alpha = 255
 	var/appearance
@@ -246,6 +247,7 @@
 		set __demir_intrin = "ImageNew"
 
 /mutable_appearance
+	__demir_intrin = "MutableAppearance"
 	parent_type = /image
 	var/animate_movement = 1
 	var/screen_loc
@@ -388,6 +390,23 @@
 
 	proc/RenderIcon(object)
 		set __demir_intrin = "ClientRenderIcon"
+
+// Built-in types from stddef.dm
+
+/exception
+	__demir_intrin = "Exception"
+
+/icon
+	__demir_intrin = "Icon"
+
+/matrix
+	__demir_intrin = "Matrix"
+
+/regex
+	__demir_intrin = "Regex"
+
+/sound
+	__demir_intrin = "Sound"
 
 // Savefiles
 
@@ -586,7 +605,7 @@
 	set __demir_intrin = "Alert"
 
 /proc/alist(A,B,C) as /alist
-	set __demir_intrin = "Alist"
+	set __demir_intrin = "CtorAlist"
 
 /proc/animate(Object,time,loop,easing,flags,delay)
 	set __demir_intrin = "Animate"
@@ -706,10 +725,10 @@
 	set __demir_intrin = "File2text"
 
 /proc/file(Path) as file
-	set __demir_intrin = "File"
+	set __demir_intrin = "CtorFile"
 
 /proc/filter(type) as /dm_filter
-	set __demir_intrin = "Filter"
+	set __demir_intrin = "CtorFilter"
 
 /proc/findlasttext_char(Haystack,Needle,Start=0,End=1)
 	set __demir_intrin = "FindlasttextChar"
@@ -778,7 +797,7 @@
 	set __demir_intrin = "GetStepTowards"
 
 /proc/generator(type,A,B,rand) as /generator
-	set __demir_intrin = "Generator"
+	set __demir_intrin = "CtorGenerator"
 
 /proc/gradient(Gradient,index,space=COLORSPACE_RGB)
 	set __demir_intrin = "Gradient"
@@ -796,13 +815,13 @@
 	set __demir_intrin = "HtmlEncode"
 
 /proc/icon(icon,icon_state,dir,frame,moving) as /icon
-	set __demir_intrin = "Icon"
+	set __demir_intrin = "CtorIcon"
 
 /proc/icon_states(Icon,mode=0)
 	set __demir_intrin = "IconStates"
 
 /proc/image(icon,loc,icon_state,layer,dir,pixel_x,pixel_y,pixel_w,pixel_z)
-	set __demir_intrin = "Image"
+	set __demir_intrin = "CtorImage"
 
 /proc/isarea(Loc1,Loc2)
 	set __demir_intrin = "Isarea"
@@ -901,7 +920,7 @@
 	set __demir_intrin = "Lowertext"
 
 /proc/matrix(a,b,c,d,e,f) as /matrix
-	set __demir_intrin = "Matrix"
+	set __demir_intrin = "CtorMatrix"
 
 /proc/max(A,B,C)
 	set __demir_intrin = "Max"
@@ -916,10 +935,10 @@
 	set __demir_intrin = "Missile"
 
 /proc/mutable_appearance(appearance,key)
-	set __demir_intrin = "MutableAppearance"
+	set __demir_intrin = "CtorMutableAppearance"
 
 /proc/newlist(A,B,C) as /list
-	set __demir_intrin = "Newlist"
+	set __demir_intrin = "CtorNewlist"
 
 /proc/noise_hash(param1)
 	set __demir_intrin = "NoiseHash"
@@ -958,7 +977,7 @@
 	set __demir_intrin = "Params2list"
 
 /proc/pixloc(x,y,z)
-	set __demir_intrin = "Pixloc"
+	set __demir_intrin = "CtorPixloc"
 
 /proc/prob(P)
 	set __demir_intrin = "Prob"
@@ -979,7 +998,7 @@
 	set __demir_intrin = "Refcount"
 
 /proc/regex(pattern,flags)
-	set __demir_intrin = "Regex"
+	set __demir_intrin = "CtorRegex"
 
 /proc/replacetext_char(Haystack,Needle,Replacement,Start=1,End=0)
 	set __demir_intrin = "ReplacetextChar"
@@ -1033,7 +1052,7 @@
 	set __demir_intrin = "Sorttext"
 
 /proc/sound(file,repeat=0,wait,channel,volume) as /sound
-	set __demir_intrin = "Sound"
+	set __demir_intrin = "CtorSound"
 
 /proc/spantext_char(Haystack,Needles,Start=1)
 	set __demir_intrin = "SpantextChar"
@@ -1141,7 +1160,7 @@
 	set __demir_intrin = "ValuesSum"
 
 /proc/vector(x,y,z) as /vector
-	set __demir_intrin = "Vector"
+	set __demir_intrin = "CtorVector"
 
 /proc/view(Dist=5,Center=usr)
 	set __demir_intrin = "View"

@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 use ir::{Argument, Builtin, IrNode};
 use objtree::{ObjectTree, TypeId};
-use prelude::Intrinsic;
+use prelude::{Intrinsic, IntrinsicType};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{CodegenError, ProcedureReachability, reachable_blocks};
@@ -514,10 +514,12 @@ impl<'a> Reachability<'a> {
                 Some(vec![(self.tree.id_of(owner)?, true)])
             },
             IrNode::Builtin(Builtin::Global) => Some(vec![(TypeId::ROOT, false)]),
-            IrNode::Builtin(Builtin::World) => Some(vec![(self.tree.id_of(&TreePath::parse("/world"))?, false)]),
-            IrNode::Builtin(Builtin::Args) | IrNode::List(_) => Some(vec![(self.tree.roots().list?, false)]),
+            IrNode::Builtin(Builtin::World) => Some(vec![(self.tree.intrinsic_type(IntrinsicType::World)?, false)]),
+            IrNode::Builtin(Builtin::Args) | IrNode::List(_) => {
+                Some(vec![(self.tree.intrinsic_type(IntrinsicType::List)?, false)])
+            },
             IrNode::Constant(value) if matches!(**value, Value::List(_)) => {
-                Some(vec![(self.tree.roots().list?, false)])
+                Some(vec![(self.tree.intrinsic_type(IntrinsicType::List)?, false)])
             },
             IrNode::Constant(value) if let Value::Path(path) = &**value => Some(vec![(self.tree.id_of(path)?, false)]),
             IrNode::Load { pointer } => {

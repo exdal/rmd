@@ -2,9 +2,9 @@ use codegen::opcode::Binary;
 use objtree::ObjectTree;
 
 use crate::{
-    FaultKind, GenericValue,
+    FaultKind, GenericValue, IntrinsicType,
     eval::Evaluator,
-    heap::{Heap, Object, ObjectId},
+    heap::{Heap, ObjectId},
 };
 
 type Result<T> = std::result::Result<T, crate::Fault>;
@@ -132,7 +132,7 @@ struct Decomposed {
 
 pub(crate) fn read(heap: &Heap, tree: &ObjectTree, value: &GenericValue) -> Option<Matrix> {
     let object = value.object().and_then(|id| heap.object(id))?;
-    let root = tree.roots().matrix?;
+    let root = tree.intrinsic_type(IntrinsicType::Matrix)?;
     if !tree.is_subtype_of(object.ty, root) {
         return None;
     }
@@ -161,19 +161,7 @@ impl Evaluator<'_> {
     pub(crate) fn store_matrix(&mut self, target: Option<ObjectId>, matrix: Matrix) -> Result<GenericValue> {
         let id = match target {
             Some(id) => id,
-            None => {
-                let ty = self
-                    .tree
-                    .roots()
-                    .matrix
-                    .ok_or_else(|| self.fault(FaultKind::MissingVariable("/matrix".into())))?;
-                self.reserve(1)?;
-
-                self.runtime
-                    .heap
-                    .alloc_object(Object::new(ty))
-                    .map_err(|kind| self.fault(kind))?
-            },
+            None => self.alloc_intrinsic(IntrinsicType::Matrix)?,
         };
 
         let tree = self.tree;
