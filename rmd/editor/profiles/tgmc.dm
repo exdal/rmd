@@ -1,6 +1,6 @@
 // rmd embeds this profile for the Forced bundled profile setting. To keep it in a TGMC checkout
-// instead, copy it there and `#include` it from `tgmc.dme` after `// END_INCLUDE`. BYOND skips it
-// because of the guard below.
+// instead, copy it there and `#include` it anywhere in `tgmc.dme`. BYOND skips it because of the
+// guard below.
 //
 // TGMC has tgstation's bitflag-list smoothing and atmos, with static, hybrid and movable lights.
 // The hooks set up only the vars the icon code reads and start no subsystems.

@@ -1,6 +1,6 @@
 // rmd embeds this profile for the Forced bundled profile setting. To keep it in a Vanderlin
-// checkout instead, copy it there and `#include` it from `vanderlin.dme` after `// END_INCLUDE`.
-// BYOND skips it because of the guard below.
+// checkout instead, copy it there and `#include` it anywhere in `vanderlin.dme`. BYOND skips it
+// because of the guard below.
 //
 // Smoothing needs the globals and the overlay subsystem stubbed first. Water pipes build their icon
 // state from a connection list that the game fills over two init passes.

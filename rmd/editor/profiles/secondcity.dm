@@ -1,8 +1,8 @@
 // rmd embeds this profile for the Forced bundled profile setting. To make the profile part of a
-// SecondCity checkout instead, copy it there and `#include` it from `tgstation.dme` after
-// `// END_INCLUDE`. BYOND skips it because of the guard below. The build tool passes CBT, which
-// MAP_SWITCH needs to pick the runtime rock and wall icons, so also `#define CBT` inside the dme's
-// `__DEMIR_BAKE__` branch.
+// SecondCity checkout instead, copy it there and `#include` it anywhere in `tgstation.dme`. BYOND
+// skips it because of the guard below. The build tool passes CBT, which MAP_SWITCH needs to pick
+// the runtime rock and wall icons, so also `#define CBT` above the dme's includes, in its own
+// `#ifdef __DEMIR_BAKE__` block.
 //
 // The profile runs the codebase's own smoothing and icon code without starting any subsystem.
 // `Initialize(TRUE)` faults on nearly every atom, so each hook sets up only the vars its icon code

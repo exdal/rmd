@@ -1,6 +1,6 @@
 // rmd embeds this profile for the Forced bundled profile setting. To keep it in a cmss13 checkout
-// instead, copy it there and `#include` it from `colonialmarines.dme` after `// END_INCLUDE`.
-// BYOND skips it because of the guard below.
+// instead, copy it there and `#include` it anywhere in `colonialmarines.dme`. BYOND skips it
+// because of the guard below.
 //
 // Walls pick corner states from their neighbors in LateInitialize(), and windows, frames and a
 // few floors pick a junction state in relativewall(). Static and hybrid lights go to the lightmap,

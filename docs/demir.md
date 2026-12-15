@@ -55,7 +55,13 @@ Both views share cached source text. They keep separate tokens, type IDs, source
 object trees. Code must resolve placed types by path when it moves data between the views.
 
 Some build tools pass defines outside the `.dme` file. A codebase must declare required runtime
-defines inside its bake branch. The declarations must appear before the generated include block.
+defines in their own bake block, before the generated include block:
+
+```dm
+#ifdef __DEMIR_BAKE__
+#define CBT
+#endif
+```
 
 The compiler finds every subtype of `/datum/demir`. Every subtype is selectable, including a base
 profile and variants derived from it. Exactly one subtype must directly set `default = TRUE`. The
@@ -136,19 +142,13 @@ compile the profile:
 #endif
 ```
 
-Include the profile after the generated include block. Dream Maker sorts and rewrites that block,
-but it keeps lines that follow `// END_INCLUDE`:
+Include the file anywhere in the `.dme`, even inside the block that Dream Maker generates. The
+compiler reads `#ifdef __DEMIR_BAKE__` blocks after the rest of the codebase, so a profile can use
+any macro that the codebase leaves defined, and its proc and var overrides take precedence.
 
-```dm
-// END_INCLUDE
-#ifdef __DEMIR_BAKE__
-#include "code\demir.dm"
-#endif
-```
-
-Place the profile after the codebase so its proc and var overrides take precedence. Profile code
-can use macros defined in a later include. Conditional directives such as `#ifdef` still test
-which definitions are active at that point in the source.
+A block stays in place when it only holds directives, or when it is inside a proc, a type, or a
+list. Do not put a define that the codebase needs in the same block as definitions, because the
+compiler reads that whole block late. `#if defined(__DEMIR_BAKE__)` blocks always stay in place.
 
 The profile instance is the `src` value for each hook. Store persistent profile settings in its
 variables. Use `New()` for setup and call the parent implementation when the profile inherits from

@@ -1,6 +1,6 @@
 // rmd embeds this profile for the Forced bundled profile setting. To keep it in a Goonstation
-// checkout instead, copy it there and `#include` it from `goonstation.dme` after `// END_INCLUDE`.
-// BYOND skips it because of the guard below.
+// checkout instead, copy it there and `#include` it anywhere in `goonstation.dme`. BYOND skips it
+// because of the guard below.
 //
 // Goonstation picks icons in UpdateIcon() and keeps per-type data in a typeinfo datum, so prepare
 // resolves the typeinfo of each atom. Mapped atoms never run New(), so the state UpdateIcon()
