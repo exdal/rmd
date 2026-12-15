@@ -150,16 +150,14 @@ impl Evaluator<'_> {
         Ok(GenericValue::Null)
     }
 
-    pub(crate) fn node_orientation(
-        &mut self, name: &str, args: &[(Option<Identifier>, GenericValue)],
-    ) -> Result<GenericValue> {
-        let arg = |n: usize| args.get(n).map(|(_, value)| value.clone()).unwrap_or_default();
+    pub(crate) fn node_orientation(&mut self, name: &str, args: &[GenericValue]) -> Result<GenericValue> {
+        let arg = |n: usize| args.get(n).cloned().unwrap_or_default();
 
         if !self.runtime.defining_groups {
             return Err(self.fault(FaultKind::Blocked(format!("{name} outside a profile's New()"))));
         }
 
-        let Some(subtype) = args.first().and_then(|(_, value)| self.resolve_type(value)) else {
+        let Some(subtype) = args.first().and_then(|value| self.resolve_type(value)) else {
             return Ok(GenericValue::Null);
         };
 
@@ -207,16 +205,14 @@ impl Evaluator<'_> {
         Ok(GenericValue::Null)
     }
 
-    pub(crate) fn rotatable(
-        &mut self, name: &str, args: &[(Option<Identifier>, GenericValue)],
-    ) -> Result<GenericValue> {
-        let arg = |n: usize| args.get(n).map(|(_, value)| value.clone()).unwrap_or_default();
+    pub(crate) fn rotatable(&mut self, name: &str, args: &[GenericValue]) -> Result<GenericValue> {
+        let arg = |n: usize| args.get(n).cloned().unwrap_or_default();
 
         if !self.runtime.defining_groups {
             return Err(self.fault(FaultKind::Blocked(format!("{name} outside a profile's New()"))));
         }
 
-        let Some(subtype) = args.first().and_then(|(_, value)| self.resolve_type(value)) else {
+        let Some(subtype) = args.first().and_then(|value| self.resolve_type(value)) else {
             return Ok(GenericValue::Null);
         };
 
@@ -261,14 +257,12 @@ impl Evaluator<'_> {
         Ok(GenericValue::Null)
     }
 
-    pub(crate) fn modular_root(
-        &mut self, name: &str, args: &[(Option<Identifier>, GenericValue)],
-    ) -> Result<GenericValue> {
+    pub(crate) fn modular_root(&mut self, name: &str, args: &[GenericValue]) -> Result<GenericValue> {
         if !self.runtime.defining_groups {
             return Err(self.fault(FaultKind::Blocked(format!("{name} outside a profile's New()"))));
         }
 
-        let ty = args.first().and_then(|(_, value)| self.resolve_type(value));
+        let ty = args.first().and_then(|value| self.resolve_type(value));
 
         if let Some(ty) = ty
             && !self.runtime.modular_roots.contains(&ty)
@@ -357,18 +351,16 @@ impl Evaluator<'_> {
         self.constant(&value)
     }
 
-    pub(crate) fn define_group(
-        &mut self, name: &str, args: &[(Option<Identifier>, GenericValue)],
-    ) -> Result<GenericValue> {
+    pub(crate) fn define_group(&mut self, name: &str, args: &[GenericValue]) -> Result<GenericValue> {
         if !self.runtime.defining_groups {
             return Err(self.fault(FaultKind::Blocked(format!("{name} outside a profile's New()"))));
         }
 
-        let group = args.first().map(|(_, value)| value.clone()).unwrap_or_default().num();
+        let group = args.first().and_then(GenericValue::num);
         let group = group
             .filter(|value| value.is_finite() && *value >= 0.0)
             .unwrap_or_default() as u32;
-        let ty = args.get(1).and_then(|(_, value)| self.resolve_type(value));
+        let ty = args.get(1).and_then(|value| self.resolve_type(value));
         if let Some(ty) = ty {
             *self.runtime.groups.entry(ty).or_default() |= group;
         }

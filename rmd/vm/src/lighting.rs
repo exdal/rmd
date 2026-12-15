@@ -1,3 +1,4 @@
+use defines::{COLORSPACE_HCY, COLORSPACE_HSL, COLORSPACE_HSV};
 use rustc_hash::FxHashMap;
 use std::ops::Range;
 
@@ -965,6 +966,41 @@ pub(crate) fn color_bytes(text: &str) -> Option<([u8; 4], bool)> {
     }
 
     Some((out, matches!(hex.len(), 4 | 8)))
+}
+
+/// BYOND weighs green with 0.557, not the usual 0.587 (of course)
+const HCY_WEIGHTS: [f32; 3] = [0.299, 0.557, 0.114];
+
+/// A color from 0 to 1. `None` when `space` is RGB.
+pub(crate) fn color_from_space(space: u32, [hue, colorfulness, brightness]: [f32; 3]) -> Option<[f32; 3]> {
+    let hue = hue.rem_euclid(360.0) / 60.0;
+    let pure = [0.0, 4.0, 2.0].map(|shift| (((hue + shift) % 6.0 - 3.0).abs() - 1.0).clamp(0.0, 1.0));
+    let percent = |value: f32| match space {
+        COLORSPACE_HCY => value / 100.0,
+        _ => value.clamp(0.0, 100.0) / 100.0,
+    };
+    let (colorfulness, brightness) = (percent(colorfulness), percent(brightness));
+
+    let (middle, range) = match space {
+        COLORSPACE_HSV => (1.0, brightness * colorfulness),
+        COLORSPACE_HSL => (0.5, colorfulness * (1.0 - (2.0 * brightness - 1.0).abs())),
+        COLORSPACE_HCY => {
+            let luma = pure
+                .iter()
+                .zip(HCY_WEIGHTS)
+                .map(|(channel, weight)| channel * weight)
+                .sum::<f32>();
+            let limit = match brightness < luma {
+                true => brightness / luma,
+                false => (1.0 - brightness) / (1.0 - luma),
+            };
+
+            (luma, colorfulness * limit)
+        },
+        _ => return None,
+    };
+
+    Some(pure.map(|channel| brightness + (channel - middle) * range))
 }
 
 pub(crate) fn parse_color(text: Option<&str>) -> [f32; 3] {

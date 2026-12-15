@@ -1,5 +1,7 @@
 use base::types::Identifier;
 
+use codegen::CompiledFunction;
+
 use crate::{
     ExternalAccess, FaultKind, GenericValue, Intrinsic, IntrinsicType, eval::Evaluator, text::Unit, value::Src,
 };
@@ -10,19 +12,32 @@ pub(crate) mod view_grid;
 
 use byond::Result;
 
-impl Evaluator<'_> {
+impl<'a> Evaluator<'a> {
     pub(crate) fn intrinsic_impl(
-        &mut self, intrinsic: Intrinsic, src: Src, name: &str, params: &[Identifier],
+        &mut self, intrinsic: Intrinsic, src: Src, function: &'a CompiledFunction,
         args: Vec<(Option<Identifier>, GenericValue)>,
     ) -> Result<GenericValue> {
-        let optional_arg = |n: usize| args.get(n).map(|(_, value)| value.clone());
+        let name = &self.function_name(function);
+        let (args, named) = match intrinsic {
+            // these take more names than they have parameters
+            Intrinsic::Animate
+            | Intrinsic::CtorFilter
+            | Intrinsic::CtorImage
+            | Intrinsic::CtorMutableAppearance
+            | Intrinsic::CtorSound
+            | Intrinsic::Rgb => (Vec::new(), args),
+            _ if function.owner.segments.is_empty() => {
+                (self.bind_arguments(self.parameter_names(function), args)?, Vec::new())
+            },
+            _ => (self.method_arguments(function, src, args)?, Vec::new()),
+        };
+        let optional_arg = |n: usize| args.get(n).cloned();
         let arg = |n: usize| optional_arg(n).unwrap_or_default();
-        let text = |n: usize| args.get(n).and_then(|(_, value)| value.text()).unwrap_or_default();
-        let positional = || args.iter().map(|(_, value)| value.clone()).collect::<Vec<_>>();
+        let text = |n: usize| args.get(n).and_then(GenericValue::text).unwrap_or_default();
 
         match intrinsic {
-            Intrinsic::Call => self.dm_call(&positional()),
-            Intrinsic::CallExt | Intrinsic::LoadExt => self.call_ext(name, &positional()),
+            Intrinsic::Call => self.dm_call(&args),
+            Intrinsic::CallExt | Intrinsic::LoadExt => self.call_ext(name, &args),
             Intrinsic::Arglist => self.arglist(arg(0)),
 
             Intrinsic::WorldNew | Intrinsic::WorldDel | Intrinsic::WorldTopic | Intrinsic::WorldError => {
@@ -67,7 +82,7 @@ impl Evaluator<'_> {
             | Intrinsic::MovableBump => Ok(GenericValue::Null),
 
             Intrinsic::DmNewIcon => Ok(arg(0)),
-            Intrinsic::Block => self.block(&positional()),
+            Intrinsic::Block => self.block(&args),
             Intrinsic::Range | Intrinsic::Orange => self.range([arg(0), arg(1)], intrinsic == Intrinsic::Range),
             Intrinsic::View | Intrinsic::Oview => self.view([arg(0), arg(1)], intrinsic == Intrinsic::View),
             Intrinsic::DmIconSize => self.dm_icon_size(arg(0), self.number(&arg(1))?),
@@ -198,8 +213,8 @@ impl Evaluator<'_> {
 
             Intrinsic::Sleep => Err(self.fault(FaultKind::Sleep)),
 
-            Intrinsic::CtorImage => self.construct_intrinsic(IntrinsicType::Image, args),
-            Intrinsic::CtorMutableAppearance => self.construct_intrinsic(IntrinsicType::MutableAppearance, args),
+            Intrinsic::CtorImage => self.construct_intrinsic(IntrinsicType::Image, named),
+            Intrinsic::CtorMutableAppearance => self.construct_intrinsic(IntrinsicType::MutableAppearance, named),
             Intrinsic::Issaved => Ok(self.is_saved(&arg(0), &arg(1)).into()),
 
             Intrinsic::FcopyRsc => Ok(arg(0)),
@@ -215,7 +230,7 @@ impl Evaluator<'_> {
             | Intrinsic::ListSwap
             | Intrinsic::ListSplice => {
                 let id = src.list().ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
-                self.list_builtin(intrinsic, id, args.into_iter().map(|(_, value)| value).collect())
+                self.list_builtin(intrinsic, id, args)
             },
 
             Intrinsic::AlistAdd
@@ -229,7 +244,7 @@ impl Evaluator<'_> {
             | Intrinsic::AlistSwap
             | Intrinsic::AlistSplice => {
                 let id = src.list().ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
-                self.alist_builtin(intrinsic, id, args.into_iter().map(|(_, value)| value).collect())
+                self.alist_builtin(intrinsic, id, args)
             },
 
             Intrinsic::Nameof => self.nameof(arg(0)),
@@ -255,32 +270,27 @@ impl Evaluator<'_> {
             | Intrinsic::Isloc => Ok(self.is_atom_kind(intrinsic, &arg(0)).into()),
             Intrinsic::Length => Ok(self.length(arg(0), Unit::Bytes).into()),
             Intrinsic::LengthChar => Ok(self.length(arg(0), Unit::Chars).into()),
-            Intrinsic::Typesof => self.typesof(positional()),
+            Intrinsic::Typesof => self.typesof(args),
             Intrinsic::Text2path => Ok(self.text2path(text(0))),
-            Intrinsic::Min | Intrinsic::Max => self.min_max(intrinsic, positional()),
+            Intrinsic::Min | Intrinsic::Max => self.min_max(intrinsic, args),
             Intrinsic::Abs => self.abs(&arg(0)),
             Intrinsic::Ceil => self.ceil(&arg(0)),
             Intrinsic::Floor => self.floor(&arg(0)),
             Intrinsic::Sqrt => self.sqrt(&arg(0)),
-            Intrinsic::Round => self.round(&positional()),
+            Intrinsic::Round => self.round(&args),
             Intrinsic::Clamp => self.clamp(&arg(0), &arg(1), &arg(2)),
-            Intrinsic::Rand => self.rand(&positional()),
+            Intrinsic::Rand => self.rand(&args),
             Intrinsic::Prob => self.prob(&arg(0)),
-            Intrinsic::GetStep => self.get_step(&positional()),
+            Intrinsic::GetStep => self.get_step(&args),
             Intrinsic::GetDir | Intrinsic::GetDist => self.get_dir_dist(intrinsic, arg(0), arg(1)),
-            Intrinsic::Locate => self.locate(&positional()),
+            Intrinsic::Locate => self.locate(&args),
             Intrinsic::Turn => self.turn(&arg(0), &arg(1)),
-            Intrinsic::Rgb
-                if (3..=4).contains(&args.len()) && args.iter().all(|(_, a)| matches!(a, GenericValue::Num(_))) =>
-            {
-                self.rgb(&positional())
-            },
-            Intrinsic::Rgb => Err(self.fault(FaultKind::Blocked(name.into()))),
+            Intrinsic::Rgb => self.rgb(named),
             Intrinsic::Rgb2num
                 if args
                     .iter()
                     .skip(1)
-                    .all(|(_, space)| matches!(space, GenericValue::Null) || space.num() == Some(0.0)) =>
+                    .all(|space| matches!(space, GenericValue::Null) || space.num() == Some(0.0)) =>
             {
                 self.rgb2num(name, arg(0))
             },
@@ -290,8 +300,8 @@ impl Evaluator<'_> {
             Intrinsic::Uppertext => self.uppertext(text(0)),
             Intrinsic::Lowertext => self.lowertext(text(0)),
             Intrinsic::Sorttext | Intrinsic::SorttextEx => self.sorttext(intrinsic, text(0), text(1)),
-            Intrinsic::Copytext => self.copytext(&positional(), Unit::Bytes),
-            Intrinsic::CopytextChar => self.copytext(&positional(), Unit::Chars),
+            Intrinsic::Copytext => self.copytext(&args, Unit::Bytes),
+            Intrinsic::CopytextChar => self.copytext(&args, Unit::Chars),
             Intrinsic::Findtext
             | Intrinsic::FindtextEx
             | Intrinsic::Findlasttext
@@ -299,8 +309,8 @@ impl Evaluator<'_> {
             | Intrinsic::FindtextChar
             | Intrinsic::FindtextExChar
             | Intrinsic::FindlasttextChar
-            | Intrinsic::FindlasttextExChar => self.findtext(intrinsic, &positional()),
-            Intrinsic::Replacetext | Intrinsic::ReplacetextEx => self.replacetext(intrinsic, &positional()),
+            | Intrinsic::FindlasttextExChar => self.findtext(intrinsic, &args),
+            Intrinsic::Replacetext | Intrinsic::ReplacetextEx => self.replacetext(intrinsic, &args),
             Intrinsic::Splittext => self.splittext(text(0), text(1)),
             Intrinsic::Params2list => self.params2list(text(0)),
             Intrinsic::JsonDecode => self.json_decode(text(0)),
@@ -314,18 +324,18 @@ impl Evaluator<'_> {
             Intrinsic::ValuesCutUnder | Intrinsic::ValuesCutOver => {
                 self.values_cut(intrinsic, &arg(0), &arg(1), arg(2).truthy())
             },
-            Intrinsic::CtorIcon => self.icon(params, args),
-            Intrinsic::CtorSound => self.sound(args),
-            Intrinsic::CtorMatrix => self.dm_matrix(positional()),
-            Intrinsic::CtorRegex => self.regex(&positional()),
+            Intrinsic::CtorIcon => self.icon(self.parameter_names(function), args),
+            Intrinsic::CtorSound => self.sound(named),
+            Intrinsic::CtorMatrix => self.dm_matrix(args),
+            Intrinsic::CtorRegex => self.regex(&args),
 
             Intrinsic::Trimtext => self.trimtext(text(0)),
             Intrinsic::Ckey | Intrinsic::CkeyEx => self.ckey(intrinsic, text(0)),
-            Intrinsic::Cmptext | Intrinsic::CmptextEx => self.cmptext(intrinsic, &positional()),
-            Intrinsic::Addtext => self.addtext(&positional()),
-            Intrinsic::Jointext => self.jointext(&positional()),
-            Intrinsic::Text2ascii => self.text2ascii(&positional(), Unit::Bytes),
-            Intrinsic::Text2asciiChar => self.text2ascii(&positional(), Unit::Chars),
+            Intrinsic::Cmptext | Intrinsic::CmptextEx => self.cmptext(intrinsic, &args),
+            Intrinsic::Addtext => self.addtext(&args),
+            Intrinsic::Jointext => self.jointext(&args),
+            Intrinsic::Text2ascii => self.text2ascii(&args, Unit::Bytes),
+            Intrinsic::Text2asciiChar => self.text2ascii(&args, Unit::Chars),
             Intrinsic::Ascii2text => self.ascii2text(&arg(0)),
 
             Intrinsic::Sin => self.sin(&arg(0)),
@@ -333,8 +343,8 @@ impl Evaluator<'_> {
             Intrinsic::Tan => self.tan(&arg(0)),
             Intrinsic::Arcsin => self.arcsin(&arg(0)),
             Intrinsic::Arccos => self.arccos(&arg(0)),
-            Intrinsic::Arctan => self.arctan(&positional()),
-            Intrinsic::Log => self.log(&positional()),
+            Intrinsic::Arctan => self.arctan(&args),
+            Intrinsic::Log => self.log(&args),
             Intrinsic::Sign => self.sign(&arg(0)),
             Intrinsic::Lerp => self.lerp(&arg(0), &arg(1), &arg(2)),
             Intrinsic::Fract => self.fract(&arg(0)),

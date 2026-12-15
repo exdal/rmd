@@ -131,29 +131,14 @@ impl<'a> Evaluator<'a> {
     }
 
     fn image_arguments(
-        &self, params: &[ParamDecl], args: Vec<(Option<Identifier>, GenericValue)>,
+        &self, params: &[ParamDecl], mut args: Vec<(Option<Identifier>, GenericValue)>,
     ) -> Result<Vec<GenericValue>> {
-        let (named, positional): (Vec<_>, Vec<_>) = args.into_iter().partition(|(name, _)| name.is_some());
-        let mut values = positional.into_iter().map(|(_, value)| value).collect::<Vec<_>>();
-
         // `image(icon, "state")`
-        if let [first, GenericValue::Text(_), ..] = values.as_slice() {
-            values.insert(1, first.clone());
+        if let [(None, first), (None, GenericValue::Text(_)), ..] = args.as_slice() {
+            args.insert(1, (None, first.clone()));
         }
 
-        if !named.is_empty() && values.len() < params.len() {
-            values.resize(params.len(), GenericValue::Null);
-        }
-
-        for (name, value) in named.into_iter().filter_map(|(name, value)| Some((name?, value))) {
-            let index = params
-                .iter()
-                .position(|param| param.name == name)
-                .ok_or_else(|| self.fault(FaultKind::InvalidOperation(format!("bad arg name '{name}'"))))?;
-            values[index] = value;
-        }
-
-        Ok(values)
+        self.bind_arguments(params.iter().map(|param| &param.name), args)
     }
 
     /// `image(src)` or `image(/obj/item)`

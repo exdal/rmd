@@ -20,7 +20,7 @@ use codegen::{
 use objtree::{ObjectTree, TypeId};
 
 use crate::{
-    Fault, FaultKind, GenericValue, IntrinsicType, Limits, StackFrame,
+    Fault, FaultKind, GenericValue, Intrinsic, IntrinsicType, Limits, StackFrame,
     bake::Placement,
     heap::{Heap, Object, ObjectId, Static},
     text::{self, Unit},
@@ -610,7 +610,7 @@ impl<'a> Evaluator<'a> {
     }
 
     fn call_function(
-        &mut self, function: &CompiledFunction, src: Src, usr: Option<ObjectId>,
+        &mut self, function: &'a CompiledFunction, src: Src, usr: Option<ObjectId>,
         args: Vec<(Option<Identifier>, GenericValue)>,
     ) -> Result<GenericValue> {
         if function.external {
@@ -624,22 +624,10 @@ impl<'a> Evaluator<'a> {
         if let Some(id) = function.intrinsic {
             self.charge(1)?;
 
-            let params = function
-                .parameter_names
-                .iter()
-                .map(|id| {
-                    self.module
-                        .symbols
-                        .get(id.0 as usize)
-                        .cloned()
-                        .unwrap_or_else(|| Identifier::from(""))
-                })
-                .collect::<Vec<_>>();
-
-            let name = self.function_name(function);
-            return self.intrinsic_impl(id, src, &name, &params, args);
+            return self.intrinsic_impl(id, src, function, args);
         }
 
+        let mut args = self.bind_arguments(self.parameter_names(function), args)?;
         let register_count = usize::from(function.register_count);
         let slot_count = function.slot_count as usize;
         self.reserve(
@@ -655,46 +643,15 @@ impl<'a> Evaluator<'a> {
             .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
         let proc = function.proc.ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
         let parameter_count = function.parameter_count as usize;
+        let extra_args = args.split_off(parameter_count.min(args.len()));
         let mut registers = vec![GenericValue::Omitted; register_count];
-        let mut used = vec![false; args.len()];
-        let mut next_positional = 0;
-        for index in 0..parameter_count {
-            let name = function
-                .parameter_names
-                .get(index)
-                .and_then(|id| self.module.strings.get(id.0 as usize));
-            let named = name.and_then(|name| {
-                args.iter()
-                    .enumerate()
-                    .find(|(_, (key, _))| key.as_ref().is_some_and(|key| key.as_str() == name))
-            });
-            let supplied = named.or_else(|| {
-                let found = args
-                    .iter()
-                    .enumerate()
-                    .skip(next_positional)
-                    .find(|(_, (key, _))| key.is_none());
-                if let Some((position, _)) = found {
-                    next_positional = position + 1;
-                }
-                found
-            });
-
-            if let Some((position, (_, value))) = supplied {
-                used[position] = true;
-                if let Some(slot) = registers.get_mut(index)
-                    && !matches!(value, GenericValue::Omitted | GenericValue::Null)
-                {
-                    *slot = value.clone();
-                }
+        for (slot, value) in registers.iter_mut().zip(args) {
+            // a null argument takes the default too
+            if value != GenericValue::Null {
+                *slot = value;
             }
         }
-        let extra_args = args
-            .iter()
-            .zip(used)
-            .filter(|(_, used)| !used)
-            .map(|((_, value), _)| value.clone())
-            .collect::<Vec<_>>();
+
         let mut frame = Frame {
             registers,
             slots: vec![GenericValue::Null; slot_count],
@@ -721,7 +678,70 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn function_name(&self, function: &CompiledFunction) -> String {
+    pub(crate) fn parameter_names(
+        &self, function: &'a CompiledFunction,
+    ) -> impl Iterator<Item = &'a Identifier> + Clone + use<'a> {
+        let symbols = &self.module.symbols;
+
+        function
+            .parameter_names
+            .iter()
+            .filter_map(|id| symbols.get(id.0 as usize))
+    }
+
+    /// Puts every argument in the place of its parameter. Only the names of the called proc count, not its parent's.
+    pub(crate) fn bind_arguments<'n>(
+        &self, params: impl Iterator<Item = &'n Identifier> + Clone, args: Vec<(Option<Identifier>, GenericValue)>,
+    ) -> Result<Vec<GenericValue>> {
+        let count = args.len();
+        let mut values = Vec::with_capacity(count);
+        let mut has_names = false;
+        for (name, value) in args {
+            let Some(name) = name else {
+                if has_names {
+                    return Err(self.fault(FaultKind::InvalidOperation(
+                        "positional parameters must precede all named args".into(),
+                    )));
+                }
+
+                values.push(value);
+                continue;
+            };
+
+            let index = params
+                .clone()
+                .position(|param| *param == name)
+                .ok_or_else(|| self.fault(FaultKind::InvalidOperation(format!("bad arg name '{name}'"))))?;
+            if !has_names {
+                values.resize(count.max(params.clone().count()), GenericValue::Null);
+                has_names = true;
+            }
+
+            values[index] = value;
+        }
+
+        Ok(values)
+    }
+
+    /// The procs BYOND puts on its types take no names, except on an atom, where they are ignored
+    pub(crate) fn method_arguments(
+        &self, function: &CompiledFunction, src: Src, args: Vec<(Option<Identifier>, GenericValue)>,
+    ) -> Result<Vec<GenericValue>> {
+        let ty = match function.intrinsic {
+            Some(Intrinsic::DatumNew) => self.receiver_type(src),
+            _ => self.tree.id_of(&function.owner),
+        };
+        let ignores_names = ty.is_some_and(|ty| self.is_atom_or_image(ty));
+        if !ignores_names && args.iter().any(|(name, _)| name.is_some()) {
+            return Err(self.fault(FaultKind::InvalidOperation(
+                "illegal use of list2args() or named parameters".into(),
+            )));
+        }
+
+        Ok(args.into_iter().map(|(_, value)| value).collect())
+    }
+
+    pub(crate) fn function_name(&self, function: &CompiledFunction) -> String {
         let proc_name = self
             .module
             .strings
@@ -3014,16 +3034,21 @@ impl Evaluator<'_> {
             .roots()
             .turf
             .is_some_and(|turf| self.tree.is_subtype_of(ty, turf));
-        let replaced = args
-            .first()
-            .and_then(|(_, value)| value.object())
-            .filter(|_| is_turf)
-            .filter(|old| {
-                self.runtime
-                    .heap
-                    .object(*old)
-                    .is_some_and(|object| object.position.is_some())
-            });
+        // where it is made, whatever `New()` calls its first argument
+        let location = match args.first() {
+            Some((None, value)) => Some(value),
+            _ => args
+                .iter()
+                .find(|(name, _)| name.as_ref().is_some_and(|name| name.as_str() == vars::LOC))
+                .map(|(_, value)| value),
+        }
+        .and_then(GenericValue::object);
+        let replaced = location.filter(|_| is_turf).filter(|old| {
+            self.runtime
+                .heap
+                .object(*old)
+                .is_some_and(|object| object.position.is_some())
+        });
 
         // BYOND replaces a turf where it stands, so refs to it see the new type after the old one's Del()
         let id = match replaced {
@@ -3051,16 +3076,15 @@ impl Evaluator<'_> {
             self.write_field(GenericValue::Object(id), name, value)?;
         }
 
-        // only a movable's first argument is where it is made, a datum just receives it
         let is_movable = self
             .tree
             .roots()
             .movable
             .is_some_and(|movable| self.tree.is_subtype_of(ty, movable));
-        if is_movable && let Some(loc) = args.first().and_then(|(_, value)| value.object()) {
+        if is_movable && location.is_some() {
             self.runtime
                 .heap
-                .relocate(id, Some(loc))
+                .relocate(id, location)
                 .map_err(|kind| self.fault(kind))?;
         }
 

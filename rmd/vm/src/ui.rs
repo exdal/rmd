@@ -1,4 +1,3 @@
-use base::types::Identifier;
 use std::collections::{HashMap, HashSet};
 
 use crate::{FaultKind, GenericValue, Intrinsic, eval::Evaluator, lighting::parse_color};
@@ -261,14 +260,12 @@ fn clamped(text: &str, limit: usize) -> String {
 }
 
 impl Evaluator<'_> {
-    pub(crate) fn imgui(
-        &mut self, intrinsic: Intrinsic, name: &str, args: Vec<(Option<Identifier>, GenericValue)>,
-    ) -> Result<GenericValue> {
+    pub(crate) fn imgui(&mut self, intrinsic: Intrinsic, name: &str, args: Vec<GenericValue>) -> Result<GenericValue> {
         if !self.runtime.ui.active {
             return Err(self.fault(FaultKind::Blocked(format!("{name} outside ui()"))));
         }
 
-        let arg = |n: usize| args.get(n).map(|(_, value)| value.clone()).unwrap_or_default();
+        let arg = |n: usize| args.get(n).cloned().unwrap_or_default();
         let number = |n: usize| arg(n).num().filter(|value: &f32| value.is_finite()).unwrap_or_default();
         let label = |n: usize| clamped(&arg(n).display(), MAX_LABEL);
 

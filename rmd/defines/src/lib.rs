@@ -20,3 +20,7 @@ pub const KEEP_TOGETHER: u32 = 32;
 pub const KEEP_APART: u32 = 64;
 
 pub const JSON_PRETTY_PRINT: u32 = 1;
+
+pub const COLORSPACE_HSV: u32 = 1;
+pub const COLORSPACE_HSL: u32 = 2;
+pub const COLORSPACE_HCY: u32 = 3;

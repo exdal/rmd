@@ -3235,14 +3235,38 @@ fn named_and_arglist_arguments_keep_their_layout() {
 }
 
 #[test]
-fn positional_arguments_fill_parameters_left_open_by_named_arguments() {
+fn arguments_go_where_their_names_say() {
+    let source = fixture!("programs/arguments_go_where_their_names_say.dm");
     assert_eq!(
-        run(
-            fixture!("programs/positional_arguments_fill_parameters_left_open_by_named_arguments.dm"),
-            "test",
-        ),
-        123.into()
+        run(source, "values"),
+        "3,2,null,x=3 1,4,3,null,x=1 2,null,x=2 7,null,x=7 7,5,x=7".into()
     );
+    assert_eq!(run(source, "places"), "110100".into());
+    assert_eq!(
+        run(source, "colors"),
+        "#030201 #0102ff04 #89b1c4 #5e4a4f #622114".into()
+    );
+
+    let (tree, module) = compile(source);
+    for (name, message) in [
+        ("unknown_name", "bad arg name 'bogus'"),
+        ("name_of_the_parent", "bad arg name 'y'"),
+        (
+            "positional_after_named",
+            "positional parameters must precede all named args",
+        ),
+        ("name_for_a_list", "illegal use of list2args() or named parameters"),
+        (
+            "name_without_a_constructor",
+            "illegal use of list2args() or named parameters",
+        ),
+    ] {
+        assert_eq!(
+            fault(&tree, &module, name),
+            FaultKind::InvalidOperation(message.into()),
+            "{name}"
+        );
+    }
 }
 
 #[test]

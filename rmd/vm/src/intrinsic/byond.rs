@@ -1,7 +1,7 @@
 use base::{file_path, number, path::TreePath, types::Identifier, vars};
 use std::{cmp::Ordering, collections::HashSet, path::PathBuf, sync::Arc};
 
-use defines::JSON_PRETTY_PRINT;
+use defines::{COLORSPACE_HCY, COLORSPACE_HSL, COLORSPACE_HSV, JSON_PRETTY_PRINT};
 
 use crate::{
     FaultKind, GenericValue, Intrinsic, IntrinsicType,
@@ -846,16 +846,50 @@ impl Evaluator<'_> {
     /// x,y,z: Color components for a different color space
     /// space: Color space; defaults to COLORSPACE_RGB
     /// Returns: A color, represented by a text string in #RRGGBB or #RRGGBBAA format
-    pub(crate) fn rgb(&mut self, args: &[GenericValue]) -> Result<GenericValue> {
-        let arg = |n: usize| args.get(n).cloned().unwrap_or_default();
+    pub(crate) fn rgb(&mut self, args: Vec<(Option<Identifier>, GenericValue)>) -> Result<GenericValue> {
+        let mut slots = [None; 5];
+        let mut named_space = None;
+        for (name, value) in args {
+            let name = name.as_ref().map(Identifier::as_str);
+            // only the first letter counts, so `hue` is `h`
+            let letter = name.and_then(|name| name.chars().next());
+            let (index, space) = match letter {
+                _ if name == Some("space") => (4, None),
+                Some('r' | 'h') => (0, None),
+                Some('g' | 's') => (1, None),
+                Some('c') => (1, Some(COLORSPACE_HCY)),
+                Some('b') => (2, None),
+                Some('v') => (2, Some(COLORSPACE_HSV)),
+                Some('l') => (2, Some(COLORSPACE_HSL)),
+                Some('y') => (2, Some(COLORSPACE_HCY)),
+                Some('a') => (3, None),
+                Some(_) => (slots.len(), None),
+                None => (slots.iter().position(Option::is_none).unwrap_or(slots.len()), None),
+            };
+            let Some(slot) = slots.get_mut(index) else {
+                let name = name.unwrap_or_default();
 
-        let mut color = String::from("#");
-        for index in 0..args.len() {
-            let channel = self.number(&arg(index))?.round().clamp(0.0, 255.0) as u8;
-            color.push_str(&format!("{channel:02x}"));
+                return Err(self.fault(FaultKind::InvalidOperation(format!("bad arg name '{name}'"))));
+            };
+
+            *slot = Some(value.num().unwrap_or_default());
+            // `luminance` next to a `chroma` is HCY, not HSL
+            named_space = named_space.max(space);
         }
 
-        self.text(color)
+        let [x, y, z, alpha, space] = slots;
+        let space = space.map(|space| space as u32).or(named_space).unwrap_or_default();
+        let color = [x, y, z].map(Option::unwrap_or_default);
+        let color = match lighting::color_from_space(space, color) {
+            Some(color) => color.map(|channel| (channel * 255.0).round()),
+            None => color,
+        };
+
+        let text = color.into_iter().chain(alpha).fold(String::from("#"), |text, channel| {
+            format!("{text}{:02x}", channel as u8)
+        });
+
+        self.text(text)
     }
 
     /// https://ref.dm-lang.org/proc/rgb2num
@@ -1352,10 +1386,15 @@ impl Evaluator<'_> {
     /// This is equivalent to new/icon(). It creates an /icon object, which is initialized to contain the same graphical
     /// data as the given file. If an icon state or direction are specified, only those parts of the original icon will
     /// be included in the new icon object.
-    pub(crate) fn icon(
-        &mut self, params: &[Identifier], args: Vec<(Option<Identifier>, GenericValue)>,
+    pub(crate) fn icon<'n>(
+        &mut self, params: impl Iterator<Item = &'n Identifier>, args: Vec<GenericValue>,
     ) -> Result<GenericValue> {
-        self.construct(IntrinsicType::Icon, params, None, args)
+        let icon = GenericValue::Object(self.alloc_intrinsic(IntrinsicType::Icon)?);
+        for (param, value) in params.zip(args) {
+            self.write_field(icon.clone(), param.clone(), value)?;
+        }
+
+        Ok(icon)
     }
 
     /// https://ref.dm-lang.org/proc/sound
@@ -1668,35 +1707,6 @@ impl Evaluator<'_> {
                 .unwrap_or_default(),
             value => value,
         }
-    }
-
-    pub(crate) fn construct(
-        &mut self, ty: IntrinsicType, params: &[Identifier], target: Option<ObjectId>,
-        args: Vec<(Option<Identifier>, GenericValue)>,
-    ) -> Result<GenericValue> {
-        let id = match target {
-            Some(id) => id,
-            None => self.alloc_intrinsic(ty)?,
-        };
-
-        let mut positional = 0;
-        for (key, value) in args {
-            let key = match key {
-                Some(key) => key,
-                None => {
-                    let Some(name) = params.get(positional).cloned() else {
-                        break;
-                    };
-                    positional += 1;
-
-                    name
-                },
-            };
-
-            self.write_field(GenericValue::Object(id), key, value)?;
-        }
-
-        Ok(GenericValue::Object(id))
     }
 
     /// OpenDream's `HandleRange`. The arguments come in either order, and `"7x5"` spells a box.
