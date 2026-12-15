@@ -148,40 +148,6 @@ fn invalid_default_declarations_are_diagnostics_and_disable_baking() {
 }
 
 #[test]
-fn a_profile_can_bake_with_a_macro_defined_after_its_include() {
-    let entry = fixture(
-        r#"
-#ifdef __DEMIR_BAKE__
-#include "profile.dm"
-#define LATE_CALL() target.icon_state = "baked"
-#endif
-"#,
-    );
-    let profile = entry.with_file_name("profile.dm");
-    std::fs::write(
-        profile,
-        r#"
-/datum/demir/test
-    default = TRUE
-
-/datum/demir/test/bake(atom/target)
-    LATE_CALL()
-"#,
-    )
-    .expect("write profile");
-
-    let (environment, diagnostics) = Environment::load(&entry).expect("editor view still loads");
-    assert!(
-        diagnostics.bake_preprocess.is_empty(),
-        "{:?}",
-        diagnostics.bake_preprocess
-    );
-    assert!(environment.bake_program.is_some());
-
-    std::fs::remove_dir_all(entry.parent().expect("fixture parent")).expect("remove fixture");
-}
-
-#[test]
 fn forcing_a_bundled_profile_overrides_the_codebase_default() {
     let entry = fixture(
         r#"

@@ -9,7 +9,10 @@ use std::{
 use codegen::CodegenError;
 use net::CodebaseHash;
 use objtree::ObjectTree;
-use preprocessor::{PreludeFile, Preprocessor, SourceCache, Spanned, error::PreprocessError, prelude_files};
+use preprocessor::{
+    PreludeFile, Preprocessor, SourceCache, Spanned, error::PreprocessError, macros_used_before_definition,
+    prelude_files,
+};
 use sema::error::SemaError;
 
 use super::{
@@ -219,7 +222,7 @@ fn compile_view<'a>(
     let mut prelude = prelude_files();
     prelude.extend(forced.defines.as_ref().map(ForcedFile::prelude));
     let postlude = forced.profile.as_ref().map(ForcedFile::prelude);
-    let mut preprocessed = Preprocessor::new(arena)
+    let preprocessed = Preprocessor::new(arena)
         .with_source_cache(source_cache)
         .with_output(tokens)
         .with_prelude(prelude)
@@ -244,11 +247,14 @@ fn compile_view<'a>(
         .map_err(|error| LoadError::parse(error, &preprocessed.sources, preprocessed.entry, entry))?;
 
     // nothing preprocesses after the bake view, so only the editor view's buffer is kept for reuse
-    let mut tokens = std::mem::take(&mut preprocessed.tokens);
-    tokens.clear();
-    if baking {
-        tokens = Vec::new();
-    }
+    let tokens = if baking {
+        drop(preprocessed.tokens);
+        Vec::new()
+    } else {
+        let mut tokens = preprocessed.tokens;
+        tokens.clear();
+        tokens
+    };
 
     if progress.is_cancelled() {
         return Err(LoadError::Cancelled);
@@ -285,6 +291,22 @@ fn compile_view<'a>(
         .map(Path::to_path_buf)
         .unwrap_or_else(|| entry.to_path_buf());
 
+    let mut errors = preprocessed.errors;
+    if let Some(module) = &module {
+        let uses = module.procs.iter().flat_map(|procedure| {
+            module
+                .named_variables(procedure)
+                .map(|(name, location)| (name.as_str(), location))
+        });
+        let source_root = root.parent().unwrap_or(&root);
+        errors.extend(macros_used_before_definition(
+            &preprocessed.defines,
+            &preprocessed.sources,
+            source_root,
+            uses,
+        ));
+    }
+
     drop(preprocessed.defines);
 
     let maps = preprocessed
@@ -302,7 +324,7 @@ fn compile_view<'a>(
         maps,
         builtin_files: preprocessed.builtin_files,
         resource_dirs: preprocessed.resource_dirs,
-        errors: preprocessed.errors,
+        errors,
         sema_errors,
         optimization_timings,
         source_cache: preprocessed.source_cache,

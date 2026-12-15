@@ -134,12 +134,8 @@ impl<'a> DefineTable<'a> {
     }
 
     pub fn define(&mut self, define: Define<'a>) -> Option<Rc<Define<'a>>> {
-        self.insert(Rc::new(define))
-    }
-
-    pub(super) fn insert(&mut self, define: Rc<Define<'a>>) -> Option<Rc<Define<'a>>> {
         let id = self.name_id(define.name);
-        let previous = self.defines[id.0 as usize].replace(define);
+        let previous = self.defines[id.0 as usize].replace(Rc::new(define));
         if previous.is_none() {
             self.len += 1;
         }

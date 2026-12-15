@@ -74,7 +74,7 @@ impl<'a> Preprocessor<'a> {
                 raw.location = location;
 
                 if let Some(name) = token.word()
-                    && self.try_macro(name, raw, true)
+                    && self.try_macro(name, raw)
                 {
                     return;
                 }

@@ -40,11 +40,8 @@ impl<'a> Arguments<'a> {
 
 impl<'a> Preprocessor<'a> {
     /// `#define M(x) x`
-    pub(super) fn try_macro(&mut self, name: &'a str, invocation: RawToken<'a>, allow_forward: bool) -> bool {
-        let Some((id, define)) = self.defines.lookup(name).or_else(|| {
-            let define = self.forward_defines.get(name).filter(|_| allow_forward)?;
-            Some((self.defines.name_id(name), define.clone()))
-        }) else {
+    pub(super) fn try_macro(&mut self, name: &str, invocation: RawToken<'a>) -> bool {
+        let Some((id, define)) = self.defines.lookup(name) else {
             return false;
         };
 

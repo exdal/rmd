@@ -602,6 +602,20 @@ fn compile_for_execution(
     })?;
     let (tree, errors) = sema::analyze(&mut ast);
     let (module, _) = ir::lower(&ast, &tree, &preprocessed.builtin_files, true);
+    let uses = module.procs.iter().flat_map(|procedure| {
+        module
+            .named_variables(procedure)
+            .map(|(name, location)| (name.as_str(), location))
+    });
+    for error in
+        preprocessor::macros_used_before_definition(&preprocessed.defines, &preprocessed.sources, source_root, uses)
+    {
+        eprintln!(
+            "{}",
+            error.display(relative_path(&preprocessed.sources, source_root, error.location.file))
+        );
+    }
+
     for error in &errors {
         eprintln!(
             "{}",
@@ -954,22 +968,6 @@ mod tests {
         assert_eq!(
             evaluate_file(&path).expect("evaluate hello world"),
             vec![String::from("55")]
-        );
-    }
-
-    #[test]
-    fn eval_expands_a_late_macro_inside_an_expansion() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval_late_macro.dm");
-        assert_eq!(evaluate_file(&path).expect("evaluate nested macro"), ["macro"]);
-    }
-
-    #[test]
-    fn eval_allows_calls_to_procs_with_names_used_by_later_macros() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval_proc_and_macro.dm");
-
-        assert_eq!(
-            evaluate_file(&path).expect("both the proc and macro should work"),
-            vec![String::from("proc"), String::from("macro")]
         );
     }
 

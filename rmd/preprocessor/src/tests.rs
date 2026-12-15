@@ -677,33 +677,36 @@ fn a_missing_include_still_reports_a_missing_file() {
 }
 
 #[test]
-fn a_macro_defined_after_its_use_expands_at_the_use() {
-    let (rendered, errors) = pp_with_errors(&[("entry.dm", fixture!("programs/macro-used-before-define.dm"))]);
-    assert!(errors.is_empty(), "{errors:?}");
+fn a_macro_defined_after_its_use_is_reported_at_the_use() {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("rmd-macro-order-{}-{id}", std::process::id()));
+    fs::create_dir_all(&dir).expect("temp dir");
+    let entry = dir.join("entry.dm");
+    fs::write(&entry, fixture!("programs/macro-used-before-define.dm")).expect("write entry");
+
+    let arena = StrArena::new();
+    let result = Preprocessor::new(&arena)
+        .without_core()
+        .without_prelude()
+        .run(&entry)
+        .expect("preprocess");
+    let uses = result.tokens.iter().filter_map(|(token, location)| match token {
+        Token::Identifier(name) => Some((*name, *location)),
+        _ => None,
+    });
+    let errors = macros_used_before_definition(&result.defines, &result.sources, &dir, uses);
+    fs::remove_dir_all(&dir).expect("remove temp dir");
+
+    let errors = errors.iter().map(ToString::to_string).collect::<Vec<_>>();
     assert_eq!(
-        rendered,
-        "/ proc / early ( )\n> return 1\n< / proc / late ( )\n> return 2 + SELF + CALL\n<"
+        errors,
+        [
+            "error DR0404 at 2:9: 'LATER' is used before its #define at entry.dm:4:1, macros only apply after \
+             they are defined"
+        ]
     );
-}
-
-#[test]
-fn forward_expansion_uses_the_first_active_definition_and_respects_undef() {
-    let (rendered, errors) = pp_with_errors(&[
-        ("entry.dm", "#include \"use.dm\"\n#include \"defs.dm\"\n"),
-        (
-            "use.dm",
-            "#if defined(VALUE) || VALUE\n#error too early\n#endif\nWRAP(VALUE)\n",
-        ),
-        (
-            "defs.dm",
-            "#if 0\n#define WRAP(x) wrong\n#endif\n\
-             #define WRAP(x) #x = x + __LINE__\n\
-             #define VALUE 10\nVALUE\n#undef VALUE\nVALUE\n#define VALUE 20\nVALUE\n",
-        ),
-    ]);
-
-    assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(rendered, "@\"VALUE\" = 10 + 4\n10\nVALUE\n20");
 }
 
 #[test]
