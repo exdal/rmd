@@ -69,14 +69,6 @@ impl ValueFacts {
         self.kind(id).is_subset_of(ValueKinds::ANY_NUMBER)
     }
 
-    pub(super) fn is_u24(&self, id: IrNodeId) -> bool {
-        self.kind(id).is_subset_of(ValueKinds::ANY_U24)
-    }
-
-    pub(super) fn is_boolean(&self, id: IrNodeId) -> bool {
-        self.kind(id).is_subset_of(ValueKinds::BOOLEAN)
-    }
-
     fn kind(&self, id: IrNodeId) -> ValueKinds {
         self.kinds.get(id.0 as usize).copied().unwrap_or(ValueKinds::ANY)
     }
@@ -197,8 +189,6 @@ mod tests {
 
         assert!(facts.is_number(IrNodeId(1)));
         assert!(facts.is_number(IrNodeId(2)));
-        assert!(facts.is_boolean(IrNodeId(3)));
-        assert!(facts.is_u24(IrNodeId(4)));
     }
 
     #[test]
@@ -211,8 +201,6 @@ mod tests {
         let facts = ValueFacts::analyze(&module);
 
         assert!(!facts.is_number(IrNodeId(0)));
-        assert!(!facts.is_boolean(IrNodeId(0)));
-        assert!(!facts.is_u24(IrNodeId(0)));
     }
 
     #[test]
@@ -225,7 +213,5 @@ mod tests {
         let facts = ValueFacts::analyze(&module);
 
         assert!(facts.is_number(IrNodeId(0)));
-        assert!(!facts.is_boolean(IrNodeId(0)));
-        assert!(!facts.is_u24(IrNodeId(0)));
     }
 }

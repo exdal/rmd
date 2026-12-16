@@ -4,7 +4,6 @@ mod eliminate_dead_stores;
 mod eliminate_forwarding_blocks;
 mod eliminate_unreachable_blocks;
 mod merge_linear_blocks;
-mod peephole;
 mod simplify_phis;
 mod sparse_constant_propagation;
 mod value_facts;
@@ -18,7 +17,6 @@ pub use eliminate_dead_stores::eliminate_dead_stores;
 pub use eliminate_forwarding_blocks::eliminate_forwarding_blocks;
 pub use eliminate_unreachable_blocks::eliminate_unreachable_blocks;
 pub use merge_linear_blocks::merge_linear_blocks;
-pub use peephole::peephole;
 pub(crate) use simplify_phis::replace_all_uses;
 pub use simplify_phis::simplify_phis;
 pub use sparse_constant_propagation::sparse_constant_propagation;
@@ -32,7 +30,6 @@ pub enum OptimizationPass {
     SparseConstantPropagation,
     EliminateUnreachableBlocks,
     SimplifyPhisAfterCfg,
-    Peephole,
     EliminateDeadStores,
     EliminateDeadCode,
     MergeLinearBlocks,
@@ -45,13 +42,12 @@ impl OptimizationPass {
         Self::SparseConstantPropagation,
         Self::EliminateUnreachableBlocks,
         Self::SimplifyPhisAfterCfg,
-        Self::Peephole,
         Self::EliminateDeadStores,
         Self::EliminateDeadCode,
         Self::MergeLinearBlocks,
         Self::EliminateForwardingBlocks,
     ];
-    const COUNT: usize = 9;
+    const COUNT: usize = 8;
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -59,7 +55,6 @@ impl OptimizationPass {
             Self::SparseConstantPropagation => "Sparse constant propagation",
             Self::EliminateUnreachableBlocks => "Eliminate unreachable blocks",
             Self::SimplifyPhisAfterCfg => "Simplify phis after CFG cleanup",
-            Self::Peephole => "Peephole",
             Self::EliminateDeadStores => "Eliminate dead stores",
             Self::EliminateDeadCode => "Eliminate dead code",
             Self::MergeLinearBlocks => "Merge linear blocks",
@@ -140,7 +135,6 @@ pub fn run_optimizations(module: &mut Module, enabled: bool) -> OptimizationTimi
         eliminate_unreachable_blocks(module)
     });
     timings.measure(OptimizationPass::SimplifyPhisAfterCfg, || simplify_phis(module));
-    timings.measure(OptimizationPass::Peephole, || peephole(module));
     timings.measure(OptimizationPass::EliminateDeadStores, || eliminate_dead_stores(module));
     timings.measure(OptimizationPass::EliminateDeadCode, || eliminate_dead_code(module));
     timings.measure(OptimizationPass::MergeLinearBlocks, || merge_linear_blocks(module));
@@ -196,31 +190,5 @@ impl Adjacency {
             (Some(start), Some(end)) => &self.targets[*start as usize..*end as usize],
             _ => &[],
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::{OptimizationPass, OptimizationTimings};
-
-    #[test]
-    fn timing_samples_are_averaged_across_compiler_runs() {
-        let mut first = OptimizationTimings::single_run();
-        first.elapsed[OptimizationPass::Peephole as usize] = Duration::from_millis(10);
-        let mut second = OptimizationTimings::single_run();
-        second.elapsed[OptimizationPass::Peephole as usize] = Duration::from_millis(20);
-        second.elapsed[OptimizationPass::EliminateDeadCode as usize] = Duration::from_millis(4);
-
-        first.merge(second);
-
-        assert_eq!(first.samples(), 2);
-        assert_eq!(first.average(OptimizationPass::Peephole), Duration::from_millis(15));
-        assert_eq!(
-            first.average(OptimizationPass::EliminateDeadCode),
-            Duration::from_millis(2)
-        );
-        assert_eq!(first.average_total(), Duration::from_millis(17));
     }
 }

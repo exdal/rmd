@@ -2525,10 +2525,6 @@ mod tests {
                 .any(|node| matches!(node, IrNode::Binary { op: BinaryOp::Add, .. }))
         );
         assert_eq!(timings.samples(), 1);
-        assert_eq!(
-            timings.average(opt::OptimizationPass::Peephole),
-            std::time::Duration::ZERO
-        );
         verify(&module).expect("phi-only lowering should produce valid IR");
     }
 
