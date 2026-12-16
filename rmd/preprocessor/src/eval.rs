@@ -2,6 +2,9 @@ use base::location::Location;
 
 use lexer::token::Token;
 
+/// `((1))`, `!!1`
+const MAX_DEPTH: usize = 128;
+
 /// `defined(X)`, `fexists("x")`
 pub struct Context<'ctx> {
     pub is_defined: &'ctx dyn Fn(&str) -> bool,
@@ -20,9 +23,16 @@ pub fn evaluate(tokens: &[(Token<'_>, Location)], context: &Context<'_>) -> (Opt
         index: 0,
         context,
         complaints: Vec::new(),
+        depth: 0,
+        too_deep: None,
     };
 
     let value = parser.expression();
+    if let Some(location) = parser.too_deep {
+        let message = "expression is nested too deeply".to_owned();
+
+        return (None, vec![Complaint { location, message }]);
+    }
 
     if let Some(token) = parser.current() {
         let location = parser.location();
@@ -48,6 +58,8 @@ struct Parser<'a, 'ctx> {
     index: usize,
     context: &'ctx Context<'ctx>,
     complaints: Vec<Complaint>,
+    depth: usize,
+    too_deep: Option<Location>,
 }
 
 impl<'a> Parser<'a, '_> {
@@ -282,6 +294,20 @@ impl<'a> Parser<'a, '_> {
     }
 
     fn unary(&mut self) -> Option<f32> {
+        if self.depth >= MAX_DEPTH {
+            self.too_deep = Some(self.location());
+
+            return None;
+        }
+
+        self.depth += 1;
+        let value = self.unary_inner();
+        self.depth -= 1;
+
+        value
+    }
+
+    fn unary_inner(&mut self) -> Option<f32> {
         if self.check(Token::Exclaim) {
             let value = self.unary()?;
 
@@ -298,13 +324,14 @@ impl<'a> Parser<'a, '_> {
     }
 
     fn sign(&mut self) -> Option<f32> {
-        if let Some(operator) = self.check_any(&[Token::Add, Token::Sub]) {
-            let value = self.sign()?;
-
-            return Some(if operator == Token::Sub { -value } else { value });
+        let mut is_negative = false;
+        while let Some(operator) = self.check_any(&[Token::Add, Token::Sub]) {
+            is_negative ^= operator == Token::Sub;
         }
 
-        self.primary()
+        let value = self.primary()?;
+
+        Some(if is_negative { -value } else { value })
     }
 
     fn primary(&mut self) -> Option<f32> {
@@ -451,6 +478,25 @@ mod tests {
 
         assert_eq!(value, Some(2.0));
         assert_eq!(messages, ["unexpected token: **"]);
+    }
+
+    #[test]
+    fn an_expression_nested_too_deeply_is_a_complaint() {
+        let sources = [
+            format!("{}1{}", "(".repeat(5000), ")".repeat(5000)),
+            format!("{}1", "!".repeat(5000)),
+            format!("{}1", "~".repeat(5000)),
+        ];
+
+        for source in sources {
+            let (value, complaints) = run(&source, &[]);
+            let messages: Vec<_> = complaints.iter().map(|c| c.message.as_str()).collect();
+
+            assert_eq!(value, None);
+            assert_eq!(messages, ["expression is nested too deeply"]);
+        }
+
+        assert_eq!(value(&format!("{}1", "- ".repeat(5001))), -1.0);
     }
 
     #[test]

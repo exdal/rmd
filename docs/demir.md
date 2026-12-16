@@ -340,9 +340,9 @@ contain 16,384 tiles and a 64-character label.
 
 The VM blocks networking, sleep, timers, and interactive input. A bake is a
 snapshot taken before deferred work runs, so a `spawn` evaluates its delay and skips its body. File
-reads reach only files under the codebase directory. `catch` can handle DM throws, the
-`/exception` that `demir_toml_decode` throws, and a native library or function that does not load.
-It cannot consume sandbox or resource faults.
+reads reach only files under the codebase directory. `catch` handles throws and runtime errors like
+BYOND does, and a native library or function that does not load. It cannot consume sandbox or
+resource faults.
 
 Native libraries run only in a codebase the user trusts. When a codebase's bake code calls
 `call_ext()` or `load_ext()`, the editor asks whether to trust it. Otherwise both calls are a

@@ -25,6 +25,32 @@ pub enum FaultKind {
     External(String),
 }
 
+impl FaultKind {
+    /// The sandbox and its limits end the whole call instead
+    pub(crate) fn is_catchable(&self) -> bool {
+        matches!(self, Self::Thrown(_)) || self.exception_name().is_some()
+    }
+
+    /// The `name` of the `/exception` that BYOND makes for a runtime error
+    pub(crate) fn exception_name(&self) -> Option<String> {
+        match self {
+            Self::Null(access) => Some(format!("Cannot {access}")),
+            Self::InvalidOperation(what) => Some(what.clone()),
+            Self::MissingProc(name) => Some(format!("undefined proc or verb {name}")),
+            Self::MissingVariable(name) => Some(format!("undefined variable {name}")),
+            Self::InvalidReference | Self::External(_) => Some(self.to_string()),
+            Self::InstructionBudget
+            | Self::CallDepth
+            | Self::Memory
+            | Self::Blocked(_)
+            | Self::Sleep
+            | Self::Unsupported(_)
+            | Self::Trap(_)
+            | Self::Thrown(_) => None,
+        }
+    }
+}
+
 impl std::fmt::Display for FaultKind {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

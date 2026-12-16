@@ -57,6 +57,10 @@ fn soft_builtin(keyword: SoftKeyword) -> Option<Builtin> {
     })
 }
 
+/// Every pair of parentheses takes seven of these, and a debug build uses much more stack for each
+const MAX_EXPRESSION_DEPTH: usize = if cfg!(debug_assertions) { 350 } else { 1400 };
+const MAX_BLOCK_DEPTH: usize = if cfg!(debug_assertions) { 64 } else { 128 };
+
 pub struct Parser<'a, 't> {
     tokens: &'t [(Token<'a>, Location)],
     cursor: usize,
@@ -66,6 +70,8 @@ pub struct Parser<'a, 't> {
     expression_cursor: usize,
     /// `a ? b:c : d`
     ternary_true_depth: usize,
+    expression_depth: usize,
+    block_depth: usize,
 }
 
 impl<'a, 't> Parser<'a, 't> {
@@ -78,6 +84,8 @@ impl<'a, 't> Parser<'a, 't> {
             expression_start: None,
             expression_cursor: usize::MAX,
             ternary_true_depth: 0,
+            expression_depth: 0,
+            block_depth: 0,
         }
     }
 
@@ -489,8 +497,12 @@ impl<'a, 't> Parser<'a, 't> {
         }
     }
 
-    /// `var { name }`
     fn parse_declaration(&mut self, prefix: Option<&TreePath>, out: &mut Vec<Declaration>) -> ParseResult<()> {
+        self.nested_block(|parser| parser.parse_declaration_inner(prefix, out))
+    }
+
+    /// `var { name }`
+    fn parse_declaration_inner(&mut self, prefix: Option<&TreePath>, out: &mut Vec<Declaration>) -> ParseResult<()> {
         let (_, location) = self.peek().ok_or_else(ParseError::end_of_file)?;
         let in_var_block = prefix.is_some_and(|prefix| prefix.flags.contains(PathFlags::IS_VAR));
         let declaring = prefix.is_some_and(|prefix| {
@@ -894,20 +906,65 @@ impl<'a, 't> Parser<'a, 't> {
         self.parse_statement()
     }
 
+    fn nested_block<T>(&mut self, parse: impl FnOnce(&mut Self) -> ParseResult<T>) -> ParseResult<T> {
+        if self.block_depth >= MAX_BLOCK_DEPTH {
+            return Err(self.nesting_limit());
+        }
+
+        self.block_depth += 1;
+        let result = parse(self);
+        self.block_depth -= 1;
+
+        result
+    }
+
+    fn nesting_limit(&self) -> ParseError {
+        let location = self.peek().map(|(_, location)| location).unwrap_or_default();
+
+        ParseError::nesting_limit(location)
+    }
+
     fn parse_statement(&mut self) -> ParseResult<Vec<Statement>> {
+        self.nested_block(Self::parse_statement_inner)
+    }
+
+    /// A nested block keeps this frame on the stack, so the other statements have a function of their own
+    fn parse_statement_inner(&mut self) -> ParseResult<Vec<Statement>> {
+        let statement = match self.peek().ok_or_else(ParseError::end_of_file)?.0 {
+            Token::If => self.parse_if_statement(),
+            Token::While => self.parse_while_statement(),
+            Token::Do => self.parse_do_while_statement(),
+            Token::For => self.parse_for_statement(),
+            Token::Switch => self.parse_switch_statement(),
+            Token::Spawn => self.parse_spawn_statement(),
+            Token::Try => self.parse_try_catch_statement(),
+            token if token.is_identifier() && self.peek_at_is(1, Token::Colon) && !self.token_touches_next(1) => {
+                self.parse_label_statement()
+            },
+            _ => return self.parse_simple_statement(),
+        };
+
+        Ok(vec![statement?])
+    }
+
+    fn parse_label_statement(&mut self) -> ParseResult<Statement> {
+        let (token, _) = self.advance()?;
+        self.advance()?;
+        let body = self.parse_optional_statement_block()?.unwrap_or_default();
+
+        Ok(Statement::Label {
+            name: Identifier::from(token.identifier_name().unwrap_or_default()),
+            body,
+        })
+    }
+
+    fn parse_simple_statement(&mut self) -> ParseResult<Vec<Statement>> {
         let (statements, needs_terminator) = match self.peek().ok_or_else(ParseError::end_of_file)?.0 {
             Token::Semicolon => {
                 self.advance()?;
                 (vec![Statement::Empty], false)
             },
             Token::Return => (vec![self.parse_return_statement()?], true),
-            Token::If => (vec![self.parse_if_statement()?], false),
-            Token::While => (vec![self.parse_while_statement()?], false),
-            Token::Do => (vec![self.parse_do_while_statement()?], true),
-            Token::For => (vec![self.parse_for_statement()?], false),
-            Token::Switch => (vec![self.parse_switch_statement()?], false),
-            Token::Spawn => (vec![self.parse_spawn_statement()?], false),
-            Token::Try => (vec![self.parse_try_catch_statement()?], false),
             Token::Throw => {
                 self.advance()?;
                 (vec![Statement::Throw(self.parse_expression(Precedence::Lowest)?)], true)
@@ -934,18 +991,6 @@ impl<'a, 't> Parser<'a, 't> {
                 let block = self.parse_var_statements(None, &mut vars)?;
 
                 (vars, !block)
-            },
-            token if token.is_identifier() && self.peek_at_is(1, Token::Colon) && !self.token_touches_next(1) => {
-                self.advance()?;
-                self.advance()?;
-                let body = self.parse_optional_statement_block()?.unwrap_or_default();
-                (
-                    vec![Statement::Label {
-                        name: Identifier::from(token.identifier_name().unwrap_or_default()),
-                        body,
-                    }],
-                    false,
-                )
             },
             _ => (vec![self.parse_expression_statement()?], true),
         };
@@ -1007,33 +1052,31 @@ impl<'a, 't> Parser<'a, 't> {
     }
 
     fn parse_if_statement(&mut self) -> ParseResult<Statement> {
-        self.expect_next(Token::If)?;
-        let condition = self.parse_parenthesized_expression()?;
-        let body = self.parse_required_body()?;
-        let mut branches = vec![(condition, body)];
-        let mut else_branch = None;
+        let mut branches = Vec::new();
 
-        let checkpoint = self.cursor;
-        self.skip_statement_delimiters();
-        if self.consume(Token::Else) {
-            if self.peek_is(Token::If) {
-                let Statement::If {
-                    branches: more,
-                    else_branch: tail,
-                } = self.parse_if_statement()?
-                else {
-                    unreachable!()
-                };
-                branches.extend(more);
-                else_branch = tail;
-            } else {
-                else_branch = Some(self.parse_required_body()?);
+        loop {
+            self.expect_next(Token::If)?;
+            let condition = self.parse_parenthesized_expression()?;
+            let body = self.parse_required_body()?;
+            branches.push((condition, body));
+
+            let checkpoint = self.cursor;
+            self.skip_statement_delimiters();
+            if !self.consume(Token::Else) {
+                self.cursor = checkpoint;
+
+                return Ok(Statement::If {
+                    branches,
+                    else_branch: None,
+                });
             }
-        } else {
-            self.cursor = checkpoint;
-        }
 
-        Ok(Statement::If { branches, else_branch })
+            if !self.peek_is(Token::If) {
+                let else_branch = Some(self.parse_required_body()?);
+
+                return Ok(Statement::If { branches, else_branch });
+            }
+        }
     }
 
     fn parse_while_statement(&mut self) -> ParseResult<Statement> {
@@ -1051,15 +1094,26 @@ impl<'a, 't> Parser<'a, 't> {
         self.expect_next(Token::While)?;
         let condition = self.parse_parenthesized_expression()?;
 
+        self.ensure_statement_end()?;
+
         Ok(Statement::DoWhile { body, condition })
     }
 
     fn parse_for_statement(&mut self) -> ParseResult<Statement> {
+        let mut header = self.parse_for_header()?;
+        let (ForLoop::Standard { body, .. } | ForLoop::List { body, .. } | ForLoop::Range { body, .. }) = &mut *header;
+        *body = self.parse_required_body()?;
+
+        Ok(Statement::For(header))
+    }
+
+    /// The loop without its body
+    fn parse_for_header(&mut self) -> ParseResult<Box<ForLoop>> {
         self.expect_next(Token::For)?;
         self.expect_next(Token::ParenLeft)?;
 
         if self.consume(Token::ParenRight) {
-            return self.finish_standard_for(None, None, None);
+            return Ok(Self::standard_for(None, None, None));
         }
 
         if self.consume(Token::Comma) || self.consume(Token::Semicolon) {
@@ -1113,7 +1167,7 @@ impl<'a, 't> Parser<'a, 't> {
             }
 
             if self.consume(Token::ParenRight) {
-                return self.finish_list_for(None, binding, None);
+                return Ok(Self::list_for(None, binding, None));
             }
 
             let (token, location) = self.peek().ok_or_else(ParseError::end_of_file)?;
@@ -1166,14 +1220,14 @@ impl<'a, 't> Parser<'a, 't> {
             let target = self.loop_place(first).ok_or(not_a_variable)?;
             let binding = LoopBinding::Assign { target, as_type: None };
 
-            return self.finish_list_for(None, binding, None);
+            return Ok(Self::list_for(None, binding, None));
         }
 
         let (token, location) = self.peek().ok_or_else(ParseError::end_of_file)?;
         Err(ParseError::unexpected("in, to, a separator, or )", token, location))
     }
 
-    fn parse_standard_for_tail(&mut self, init: Option<Statement>) -> ParseResult<Statement> {
+    fn parse_standard_for_tail(&mut self, init: Option<Statement>) -> ParseResult<Box<ForLoop>> {
         if !(self.consume(Token::Comma) || self.consume(Token::Semicolon)) {
             let (token, location) = self.advance()?;
             return Err(ParseError::unexpected("a for-loop separator", token, location));
@@ -1182,7 +1236,7 @@ impl<'a, 't> Parser<'a, 't> {
         self.parse_standard_for_tail_after_separator(init)
     }
 
-    fn parse_standard_for_tail_after_separator(&mut self, init: Option<Statement>) -> ParseResult<Statement> {
+    fn parse_standard_for_tail_after_separator(&mut self, init: Option<Statement>) -> ParseResult<Box<ForLoop>> {
         let condition =
             if self.peek_is(Token::Comma) || self.peek_is(Token::Semicolon) || self.peek_is(Token::ParenRight) {
                 None
@@ -1191,7 +1245,7 @@ impl<'a, 't> Parser<'a, 't> {
             };
 
         if self.consume(Token::ParenRight) {
-            return self.finish_standard_for(init, condition, None);
+            return Ok(Self::standard_for(init, condition, None));
         }
 
         if !(self.consume(Token::Comma) || self.consume(Token::Semicolon)) {
@@ -1209,20 +1263,18 @@ impl<'a, 't> Parser<'a, 't> {
 
         self.expect_next(Token::ParenRight)?;
 
-        self.finish_standard_for(init, condition, step)
+        Ok(Self::standard_for(init, condition, step))
     }
 
-    fn finish_standard_for(
-        &mut self, init: Option<Statement>, condition: Option<ExpressionId>, step: Option<Box<Statement>>,
-    ) -> ParseResult<Statement> {
-        let body = self.parse_required_body()?;
-
-        Ok(Statement::For(Box::new(ForLoop::Standard {
+    fn standard_for(
+        init: Option<Statement>, condition: Option<ExpressionId>, step: Option<Box<Statement>>,
+    ) -> Box<ForLoop> {
+        Box::new(ForLoop::Standard {
             init: init.map(Box::new),
             condition,
             step,
-            body,
-        })))
+            body: Vec::new(),
+        })
     }
 
     /// `Ok(None)` when what follows the comma is not a loop value, so the header is a standard `for`
@@ -1309,9 +1361,9 @@ impl<'a, 't> Parser<'a, 't> {
         }
     }
 
-    fn parse_for_membership(&mut self, key: Option<LoopBinding>, value: LoopBinding) -> ParseResult<Statement> {
+    fn parse_for_membership(&mut self, key: Option<LoopBinding>, value: LoopBinding) -> ParseResult<Box<ForLoop>> {
         if self.consume(Token::ParenRight) {
-            return self.finish_list_for(key, value, None);
+            return Ok(Self::list_for(key, value, None));
         }
 
         let list_or_start = self.parse_expression(Precedence::Assignment)?;
@@ -1325,18 +1377,20 @@ impl<'a, 't> Parser<'a, 't> {
         }
 
         self.expect_next(Token::ParenRight)?;
-        self.finish_list_for(key, value, Some(list_or_start))
+
+        Ok(Self::list_for(key, value, Some(list_or_start)))
     }
 
-    fn finish_list_for(
-        &mut self, key: Option<LoopBinding>, value: LoopBinding, list: Option<ExpressionId>,
-    ) -> ParseResult<Statement> {
-        let body = self.parse_required_body()?;
-
-        Ok(Statement::For(Box::new(ForLoop::List { key, value, list, body })))
+    fn list_for(key: Option<LoopBinding>, value: LoopBinding, list: Option<ExpressionId>) -> Box<ForLoop> {
+        Box::new(ForLoop::List {
+            key,
+            value,
+            list,
+            body: Vec::new(),
+        })
     }
 
-    fn finish_range_for(&mut self, variable: LoopBinding, start: ExpressionId) -> ParseResult<Statement> {
+    fn finish_range_for(&mut self, variable: LoopBinding, start: ExpressionId) -> ParseResult<Box<ForLoop>> {
         let end = self.parse_expression(Precedence::Assignment)?;
         let step = if self.consume_step() {
             Some(self.parse_expression(Precedence::Assignment)?)
@@ -1344,15 +1398,14 @@ impl<'a, 't> Parser<'a, 't> {
             None
         };
         self.expect_next(Token::ParenRight)?;
-        let body = self.parse_required_body()?;
 
-        Ok(Statement::For(Box::new(ForLoop::Range {
+        Ok(Box::new(ForLoop::Range {
             variable,
             start,
             end,
             step,
-            body,
-        })))
+            body: Vec::new(),
+        }))
     }
 
     fn parse_switch_statement(&mut self) -> ParseResult<Statement> {
@@ -1516,7 +1569,7 @@ impl<'a, 't> Parser<'a, 't> {
                 self.expect_next(Token::Indent)?;
                 self.skip_statement_delimiters();
                 while !self.peek_is(Token::Dedent) && !self.peek_is(Token::Eof) {
-                    self.parse_var_statements(Some(&path), out)?;
+                    self.nested_block(|parser| parser.parse_var_statements(Some(&path), out))?;
                     self.skip_statement_delimiters();
                 }
 
@@ -1601,7 +1654,15 @@ impl<'a, 't> Parser<'a, 't> {
     }
 
     fn parse_expression(&mut self, precedence: Precedence) -> ParseResult<ExpressionId> {
-        self.with_expression_start(precedence, |parser| parser.parse_expression_at(precedence))
+        if self.expression_depth >= MAX_EXPRESSION_DEPTH {
+            return Err(self.nesting_limit());
+        }
+
+        self.expression_depth += 1;
+        let result = self.with_expression_start(precedence, |parser| parser.parse_expression_at(precedence));
+        self.expression_depth -= 1;
+
+        result
     }
 
     fn with_expression_start<T>(
@@ -1776,11 +1837,11 @@ impl<'a, 't> Parser<'a, 't> {
     }
 
     fn parse_binary_expression(&mut self, precedence: Precedence) -> ParseResult<ExpressionId> {
-        let tighter = precedence.next_tighter();
-        let mut lhs_expr = self.parse_expression(tighter)?;
+        let mut lhs_expr = self.parse_expression(Precedence::Unary)?;
 
         while let Some((token, _)) = self.peek() {
-            if token_to_precedence(&token) != precedence {
+            let operator = token_to_precedence(&token);
+            if operator < precedence || operator > Precedence::Power {
                 break;
             }
 
@@ -1789,12 +1850,7 @@ impl<'a, 't> Parser<'a, 't> {
             };
 
             self.advance()?;
-            let rhs_precedence = if precedence.is_right_associative() {
-                precedence
-            } else {
-                tighter
-            };
-            let rhs_expr = self.parse_expression(rhs_precedence)?;
+            let rhs_expr = self.parse_expression(operator.next_tighter())?;
             lhs_expr = self.make_expr(Expression::Binary { op, lhs_expr, rhs_expr });
         }
 
@@ -2985,6 +3041,39 @@ mod tests {
             "programs/accepts_slice_exhaustion_and_rejects_missing_statement_delimiters.dm"
         ));
         assert!(parse(&bad).is_err());
+    }
+
+    #[test]
+    fn code_nested_too_deeply_is_an_error() {
+        let blocks = |open: &str, count: usize| {
+            (1..=count)
+                .map(|depth| format!("{}{open}\n", "\t".repeat(depth)))
+                .collect::<String>()
+        };
+        let sources = [
+            format!("/proc/f()\n\treturn {}1{}", "(".repeat(5000), ")".repeat(5000)),
+            format!("/proc/f()\n\treturn {}1", "!".repeat(5000)),
+            format!("/proc/f()\n\treturn {}1", "1 ? 1 : ".repeat(5000)),
+            format!("/proc/f()\n\treturn {}1", "x = ".repeat(5000)),
+            format!("/proc/f()\n{}", blocks("if(1)", 1000)),
+            format!("/proc/f()\n\tvar\n{}", blocks("a", 1000).replace('\t', "\t\t")),
+            format!("/datum\n{}", blocks("a", 1000)),
+        ];
+
+        for source in sources {
+            let error = parse(&tokens(&source)).map(|_| ()).unwrap_err();
+            assert!(matches!(error.kind, ParseErrorKind::NestingLimit), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_else_if_chain_is_not_nesting() {
+        let ast = parse_source(&format!(
+            "/proc/f()\n\tif(0)\n\t\treturn\n{}",
+            "\telse if(1)\n\t\treturn\n".repeat(1000)
+        ));
+
+        assert!(matches!(proc_body(&ast), [Statement::If { branches, else_branch: None }] if branches.len() == 1001));
     }
 
     #[test]

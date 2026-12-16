@@ -1041,9 +1041,6 @@ impl<'a> IrModuleBuilder<'a> {
                 IrNode::Unary { op: *op, operand }
             },
             Some(Expression::Binary { op, lhs_expr, rhs_expr }) => match op {
-                BinaryOp::LogicalAnd | BinaryOp::LogicalOr => {
-                    return self.short_circuit(*op, *lhs_expr, *rhs_expr);
-                },
                 // `locate(/obj/item) in loc` searches `loc` rather than testing membership
                 BinaryOp::In
                     if let Some(Expression::Call { callee, args }) = self.ast.get_expr(*lhs_expr)
@@ -1067,12 +1064,7 @@ impl<'a> IrModuleBuilder<'a> {
                         args: lowered,
                     }
                 },
-                op => {
-                    let lhs = self.lower_expr(*lhs_expr);
-                    let rhs = self.lower_expr(*rhs_expr);
-
-                    IrNode::Binary { op: *op, lhs, rhs }
-                },
+                _ => return self.binary_chain(id),
             },
             Some(Expression::Assign {
                 kind,
@@ -1281,13 +1273,53 @@ impl<'a> IrModuleBuilder<'a> {
         }
     }
 
-    fn short_circuit(&mut self, op: BinaryOp, lhs_expr: ExpressionId, rhs_expr: ExpressionId) -> IrNodeId {
-        let name = match op {
+    /// `a + b + c + ...` nests on the left, however long it is
+    fn binary_chain(&mut self, id: ExpressionId) -> IrNodeId {
+        let ast = self.ast;
+        let mut links = Vec::new();
+        let mut first = id;
+        while let Some(Expression::Binary { op, lhs_expr, rhs_expr }) = ast.get_expr(first) {
+            // `locate() in a` is not a plain operator
+            if first != id && *op == BinaryOp::In {
+                break;
+            }
+
+            let outer = self.line;
+            if first != id {
+                self.line = ast.expression_line_near(first, &mut self.line_hint).or(outer);
+            }
+
+            let temp = matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr).then(|| self.short_circuit_temp(*op));
+            links.push((*op, temp, *rhs_expr, outer));
+            first = *lhs_expr;
+        }
+
+        let mut value = self.lower_expr(first);
+        while let Some((op, temp, rhs_expr, outer)) = links.pop() {
+            value = match temp {
+                Some(temp) => self.short_circuit(op, temp, value, rhs_expr),
+                None => {
+                    let rhs = self.lower_expr(rhs_expr);
+
+                    self.emit_instr(IrNode::Binary { op, lhs: value, rhs })
+                },
+            };
+            if !links.is_empty() {
+                self.line = outer.or(self.line);
+            }
+        }
+
+        value
+    }
+
+    fn short_circuit_temp(&mut self, op: BinaryOp) -> BindingId {
+        self.declare_temp(match op {
             BinaryOp::LogicalAnd => "$and",
             _ => "$or",
-        };
-        let temp = self.declare_temp(name);
-        let lhs = self.lower_expr(lhs_expr);
+        })
+    }
+
+    fn short_circuit(&mut self, op: BinaryOp, temp: BindingId, lhs: IrNodeId, rhs_expr: ExpressionId) -> IrNodeId {
         let Some(block) = self.current_block else {
             return lhs;
         };
@@ -1402,7 +1434,9 @@ impl<'a> IrModuleBuilder<'a> {
                 Kind::LogicalAndSet => BinaryOp::LogicalAnd,
                 _ => BinaryOp::LogicalOr,
             };
-            let value = self.short_circuit(op, lhs_expr, rhs_expr);
+            let temp = self.short_circuit_temp(op);
+            let lhs = self.lower_expr(lhs_expr);
+            let value = self.short_circuit(op, temp, lhs, rhs_expr);
 
             return self.store(lhs_expr, value);
         }

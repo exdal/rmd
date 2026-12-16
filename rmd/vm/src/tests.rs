@@ -2949,6 +2949,108 @@ fn virtual_dispatch_super_dot_and_defaults() {
     );
 }
 
+fn on_stack_of<T: Send>(size: usize, run: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(size)
+            .spawn_scoped(scope, run)
+            .unwrap()
+            .join()
+            .unwrap()
+    })
+}
+
+/// The editor's main thread runs DM too, with 1 MiB on Windows, and its windows need some of that
+#[test]
+fn nested_calls_reach_the_limit_before_the_stack_ends() {
+    let sources = [
+        "/proc/main()\n\treturn main()\n",
+        "/datum/a/New()\n\tnew /datum/a\n/proc/main()\n\tnew /datum/a\n",
+        "/proc/main()\n\ttry\n\t\ttry\n\t\t\treturn main()\n\t\tcatch\n\t\t\treturn\n\tcatch\n\t\treturn\n",
+        "/proc/main()\n\tfor(var/i in 1 to 100)\n\t\ttry\n\t\t\tspawn(-1)\n\t\t\t\tthrow i\n\t\tcatch\n\t\t\tcontinue\n",
+    ];
+
+    for source in sources {
+        let (tree, module) = compile(source);
+        let entry = proc(&tree, &module.index, "main");
+        let result = on_stack_of(768 * 1024, || {
+            Runtime::default()
+                .run(&tree, &module, entry, None, None, Vec::new(), Limits::default())
+                .map_err(|fault| fault.kind)
+        });
+
+        assert_eq!(result, Err(FaultKind::CallDepth), "{source}");
+    }
+}
+
+/// Codebases compile on a thread with the 2 MiB Rust gives it, and the loader needs some of that
+#[test]
+fn the_deepest_code_allowed_compiles_before_the_stack_ends() {
+    let tabs = |count: usize| "\t".repeat(count);
+    let text = format!("{}1{}", "\"[".repeat(48), "]\"".repeat(48));
+    let switches = (0..62)
+        .map(|depth| format!("{}switch(1)\n{}if(1)\n", tabs(2 * depth + 1), tabs(2 * depth + 2)))
+        .collect::<String>();
+    let loops = (1..=62)
+        .map(|depth| format!("{}while(1)\n", tabs(depth)))
+        .collect::<String>();
+    let types = (1..=60).map(|depth| format!("{}a\n", tabs(depth))).collect::<String>();
+    let sources = [
+        format!("/proc/f()\n{switches}{}return {text}\n", tabs(125)),
+        format!("/proc/f()\n{loops}{}return {}1\n", tabs(63), "1 ? 1 : ".repeat(340)),
+        format!("/datum\n{types}{}proc/f()\n{}return {text}\n", tabs(61), tabs(62)),
+    ];
+
+    for source in sources {
+        on_stack_of(1920 * 1024, || drop(compile(&source)));
+    }
+}
+
+/// BYOND runs all of these
+#[test]
+fn long_code_is_not_nested_code() {
+    let tries = (1..=60)
+        .map(|depth| format!("{}try\n", "\t".repeat(depth)))
+        .collect::<String>();
+    let catches = (1..=60)
+        .rev()
+        .map(|depth| format!("{0}catch\n{0}\treturn 0\n", "\t".repeat(depth)))
+        .collect::<String>();
+    let sources = [
+        format!("/proc/main()\n\tvar/x = 1\n\treturn {}x\n", "x + ".repeat(999)),
+        format!("/proc/main()\n\tvar/x = 1000\n\treturn {}x\n", "x && ".repeat(299)),
+        format!("/proc/main()\n{tries}{}return 1000\n{catches}", "\t".repeat(61)),
+        format!(
+            "/proc/main()\n\tvar/list/L = new /list({}1000)\n\twhile(istype(L[1], /list))\n\t\tL = L[1]\n\treturn L.len\n",
+            "1,".repeat(199)
+        ),
+    ];
+
+    for source in sources {
+        let (tree, module) = compile(&source);
+        let entry = proc(&tree, &module.index, "main");
+        let result = Runtime::default()
+            .run(&tree, &module, entry, None, None, Vec::new(), Limits::default())
+            .map_err(|fault| fault.kind);
+
+        assert_eq!(result, Ok(GenericValue::Num(1000.0)), "{source}");
+    }
+}
+
+/// The same text as BYOND
+#[test]
+fn runtime_errors_are_catchable() {
+    let names = "Division by zero, Cannot read null.value, cannot read from list, list index out of bounds, \
+                 cannot read from list, Division by zero, crashed, nothing";
+    let spawns = "spawned caught resumed | sa ra cb sc rc end rb sc rc end ";
+    let result = run(fixture!("programs/runtime_errors_are_catchable.dm"), "test");
+
+    assert_eq!(
+        result,
+        format!("{names} | caught | inside | outer Division by zero | x1x3 | {spawns}").into()
+    );
+}
+
 #[test]
 fn sandbox_faults_are_not_catchable() {
     let (tree, module) = compile(fixture!("programs/sandbox_faults_are_not_catchable.dm"));

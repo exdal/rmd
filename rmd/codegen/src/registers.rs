@@ -66,8 +66,8 @@ impl ValueIndex {
     }
 }
 
-// try and spawn bodies run as nested execute_until calls that can stop at any instruction: a
-// throw continues in the catch block, a sleep in a spawn body resumes on the spawn's merge edge
+// try and spawn bodies can stop at any instruction: a throw continues in the catch block, a
+// sleep in a spawn body resumes on the spawn's merge edge
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Exit {
     Resume { spawn: BlockIndex, merge: BlockIndex },

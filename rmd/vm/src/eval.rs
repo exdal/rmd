@@ -9,6 +9,7 @@ use std::{
     borrow::Cow,
     collections::{HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
+    ops::ControlFlow,
 };
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -32,6 +33,7 @@ use crate::{
 };
 
 type Result<T, E = Fault> = std::result::Result<T, E>;
+type Arguments = Vec<(Option<Identifier>, GenericValue)>;
 
 #[derive(Debug, Default)]
 pub struct Runtime {
@@ -284,7 +286,7 @@ fn stack_frame(module: &Module, proc: ProcId, offset: Option<CodeOffset>) -> Sta
     StackFrame { proc, offset, location }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Frame {
     registers: Vec<GenericValue>,
     slots: Vec<GenericValue>,
@@ -298,6 +300,7 @@ pub(crate) struct Frame {
     ip: usize,
     start: usize,
     end: usize,
+    regions: Vec<Region>,
 }
 
 #[derive(Debug, Clone)]
@@ -309,11 +312,12 @@ struct IteratorState {
     value_is_associated: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Flow {
-    Return,
-    EndSpawn,
-    Leave { regions: u32, target: usize },
+/// A block that a proc is inside of
+#[derive(Debug, Clone, Copy)]
+enum Region {
+    Try { catch: usize },
+    Catch,
+    Spawn { resume: usize },
 }
 
 pub(crate) struct Evaluator<'a> {
@@ -627,6 +631,18 @@ impl<'a> Evaluator<'a> {
             return self.intrinsic_impl(id, src, function, args);
         }
 
+        let mut frame = self.new_frame(function, src, usr, args)?;
+        let mut call = CallFrameGuard::enter(self, frame.proc, src);
+        match call.execute(&mut frame) {
+            Ok(()) => Ok(frame.this),
+            Err(fault) => Err(call.unwound(fault)),
+        }
+    }
+
+    fn new_frame(
+        &mut self, function: &'a CompiledFunction, src: Src, usr: Option<ObjectId>,
+        args: Vec<(Option<Identifier>, GenericValue)>,
+    ) -> Result<Frame> {
         let mut args = self.bind_arguments(self.parameter_names(function), args)?;
         let register_count = usize::from(function.register_count);
         let slot_count = function.slot_count as usize;
@@ -652,7 +668,7 @@ impl<'a> Evaluator<'a> {
             }
         }
 
-        let mut frame = Frame {
+        Ok(Frame {
             registers,
             slots: vec![GenericValue::Null; slot_count],
             src,
@@ -665,17 +681,8 @@ impl<'a> Evaluator<'a> {
             ip: start,
             start,
             end,
-        };
-
-        let mut call = CallFrameGuard::enter(self, proc, src);
-        match call.execute(&mut frame) {
-            Ok(Flow::Leave { .. }) => {
-                let fault = call.fault(FaultKind::InvalidOperation("leave outside a try".into()));
-                Err(call.unwound(fault))
-            },
-            Ok(_) => Ok(frame.this),
-            Err(fault) => Err(call.unwound(fault)),
-        }
+            regions: Vec::new(),
+        })
     }
 
     pub(crate) fn parameter_names(
@@ -755,581 +762,718 @@ impl<'a> Evaluator<'a> {
             .unwrap_or_else(|| proc_name.to_owned())
     }
 
-    fn execute_from(&mut self, frame: &mut Frame, ip: usize) -> Result<Flow> {
-        frame.ip = ip;
+    fn execute(&mut self, frame: &mut Frame) -> Result<()> {
+        while let Err(fault) = self.execute_until_fault(frame) {
+            self.recover(frame, fault)?;
+        }
 
-        self.execute(frame)
+        Ok(())
     }
 
-    fn execute(&mut self, frame: &mut Frame) -> Result<Flow> {
+    /// A nested call keeps this frame on the stack, so the opcodes that can call are functions of their own
+    fn execute_until_fault(&mut self, frame: &mut Frame) -> Result<()> {
         loop {
             if frame.ip >= frame.end {
-                return Ok(Flow::Return);
+                return Ok(());
             }
 
             self.charge(1)?;
             let instruction = frame.ip;
             self.current_offset = Some(CodeOffset(instruction as u32));
             let op = self.enum_operand::<Op>(frame, "opcode")?;
-            match op {
-                Op::Nop => {},
-                Op::MoveConst => {
-                    let destination = self.register(frame)?;
-                    let id = ConstantId(self.u32(frame)?);
-                    let value = self
-                        .module
-                        .constants
-                        .get(id.0 as usize)
-                        .cloned()
-                        .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
-                    let value = self.constant(&value)?;
-                    self.set(frame, destination, value)?;
+            let result = match op {
+                Op::LoadVar => self.load_var(frame),
+                Op::Interpolate => self.interpolate(frame),
+                Op::AccessField => self.access(frame),
+                Op::Index => self.index(frame),
+                Op::IndexI => self.index_immediate(frame),
+                Op::Call => self.call_value(frame),
+                Op::FunctionCall => self.call_direct(frame),
+                Op::SuperCall => self.call_super(frame),
+                Op::New => self.create(frame),
+                Op::Throw => self.throw_value(frame),
+                Op::Output => self.output(frame),
+                op => match self.step(op, frame) {
+                    Ok(ControlFlow::Break(())) => return Ok(()),
+                    Ok(ControlFlow::Continue(())) => Ok(()),
+                    Err(fault) => Err(fault),
                 },
-                Op::MoveImm => {
-                    let destination = self.register(frame)?;
-                    let value = self.f32(frame)?;
-                    self.set(frame, destination, value.into())?;
-                },
-                Op::Move => {
-                    let destination = self.register(frame)?;
-                    let source = self.register(frame)?;
-                    let value = self.get(frame, source)?.clone();
-                    self.set(frame, destination, value)?;
-                },
-                Op::LoadVar => {
-                    let destination = self.register(frame)?;
-                    let name = self.identifier(frame)?;
-                    let value = self.read_name(frame, &name)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::StoreVar => {
-                    let name = self.identifier(frame)?;
-                    let source = self.register(frame)?;
-                    let value = self.get(frame, source)?.clone();
-                    self.write_name(frame, name, value)?;
-                },
-                Op::InitVar => {
-                    let name = self.identifier(frame)?;
-                    let source = self.register(frame)?;
-                    let value = self.get(frame, source)?.clone();
-                    self.initialize_name(frame, name, value)?;
-                },
-                Op::LoadSlot => {
-                    let destination = self.register(frame)?;
-                    let slot = self.u32(frame)? as usize;
-                    let value = frame
-                        .slots
-                        .get(slot)
-                        .cloned()
-                        .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::StoreSlot => {
-                    let slot = self.u32(frame)? as usize;
-                    let source = self.register(frame)?;
-                    let value = self.get(frame, source)?.clone();
-                    *frame
-                        .slots
-                        .get_mut(slot)
-                        .ok_or_else(|| self.fault(FaultKind::InvalidReference))? = value;
-                },
-                Op::LoadStatic => {
-                    let destination = self.register(frame)?;
-                    let id = self.static_id(frame)?;
-                    let value = self
-                        .runtime
-                        .heap
-                        .static_value(Static::Local(id))
-                        .cloned()
-                        .unwrap_or_default();
-                    self.set(frame, destination, value)?;
-                },
-                Op::StoreStatic | Op::InitStatic => {
-                    let id = self.static_id(frame)?;
-                    let source = self.register(frame)?;
-                    let value = self.get(frame, source)?.clone();
-                    // an initialized static stays untouched, so the journal does not see a write
-                    if op == Op::StoreStatic || self.runtime.heap.static_value(Static::Local(id)).is_none() {
-                        *self.runtime.heap.static_value_mut(Static::Local(id)) = Some(value);
-                    }
-                },
-                Op::LoadBuiltin => {
-                    let destination = self.register(frame)?;
-                    let builtin = self.enum_operand::<Builtin>(frame, "builtin")?;
-                    let value = self.builtin_value(frame, builtin)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::StoreBuiltin => {
-                    let builtin = self.enum_operand::<Builtin>(frame, "builtin")?;
-                    let source = self.register(frame)?;
-                    let value = self.get(frame, source)?.clone();
-                    match builtin {
-                        Builtin::ThisProc => frame.this = value,
-                        _ => return Err(self.fault(FaultKind::InvalidOperation("builtin is not assignable".into()))),
-                    }
-                },
-                Op::Interpolate => {
-                    let destination = self.register(frame)?;
-                    let value_count = self.u32(frame)? as usize;
-                    let chunk_count = self.u32(frame)? as usize;
-                    let chunks = (0..chunk_count)
-                        .map(|_| self.string(frame).map(ToOwned::to_owned))
-                        .collect::<Result<Vec<_>>>()?;
-                    let registers = (0..value_count)
-                        .map(|_| self.register(frame))
-                        .collect::<Result<Vec<_>>>()?;
-                    let mut output = String::new();
-                    for (index, chunk) in chunks.iter().enumerate() {
-                        output.push_str(chunk);
-                        if let Some(value) = registers.get(index) {
-                            let value = self.get(frame, *value)?.clone();
-                            if matches!(value, GenericValue::Object(_) | GenericValue::Proc(_)) {
-                                self.is_cacheable = false;
-                            }
+            };
+            result?;
+        }
+    }
 
-                            let is_leading = output.is_empty();
-                            output.push_str(&self.embedded_text(&value, is_leading));
-                        }
+    /// Continues at the innermost block that can handle the fault
+    fn recover(&mut self, frame: &mut Frame, mut fault: Fault) -> Result<()> {
+        while let Some(region) = frame.regions.pop() {
+            match region {
+                Region::Try { catch } => match self.catch(fault) {
+                    Ok(()) => {
+                        frame.regions.push(Region::Catch);
+                        frame.ip = catch;
 
-                        if output.len() > self.limits.text_bytes {
-                            return Err(self.fault(FaultKind::Memory));
-                        }
-                    }
-
-                    let value = self.text(output)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::Unary => {
-                    let destination = self.register(frame)?;
-                    let op = self.enum_operand::<Unary>(frame, "unary")?;
-                    let source = self.register(frame)?;
-                    let value = self.get(frame, source)?.clone();
-                    let value = self.unary(op, value)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::Binary => {
-                    let destination = self.register(frame)?;
-                    let op = self.enum_operand::<Binary>(frame, "binary")?;
-                    let left = self.register(frame)?;
-                    let right = self.register(frame)?;
-                    let left = self.get(frame, left)?.clone();
-                    let right = self.get(frame, right)?.clone();
-                    let value = self.binary(op, left, right)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::BinaryI => {
-                    let destination = self.register(frame)?;
-                    let op = self.enum_operand::<Binary>(frame, "binary")?;
-                    let left = self.register(frame)?;
-                    let right = self.f32(frame)?;
-                    let left = self.get(frame, left)?.clone();
-                    let value = self.binary(op, left, right.into())?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::CompoundBinary => {
-                    let destination = self.register(frame)?;
-                    let op = self.enum_operand::<Binary>(frame, "binary")?;
-                    let left = self.register(frame)?;
-                    let right = self.register(frame)?;
-                    let left = self.get(frame, left)?.clone();
-                    let right = self.get(frame, right)?.clone();
-                    let value = self.compound_binary(op, left, right)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::CompoundBinaryI => {
-                    let destination = self.register(frame)?;
-                    let op = self.enum_operand::<Binary>(frame, "binary")?;
-                    let left = self.register(frame)?;
-                    let right = self.f32(frame)?;
-                    let left = self.get(frame, left)?.clone();
-                    let value = self.compound_binary(op, left, right.into())?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::AccessField => {
-                    let destination = self.register(frame)?;
-                    let name = self.identifier(frame)?;
-                    let access = self.enum_operand::<Access>(frame, "access")?;
-                    let method = self.boolean(frame)?;
-                    let object = self.register(frame)?;
-                    let object = self.get(frame, object)?.clone();
-                    let value = self.access_field(object, name, access, method)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::Initial => {
-                    let destination = self.register(frame)?;
-                    let has_object = self.boolean(frame)?;
-                    let name = self.identifier(frame)?;
-                    let object = if has_object { Some(self.register(frame)?) } else { None };
-                    let object = object.map(|object| self.get(frame, object).cloned()).transpose()?;
-                    let value = self.initial_value(frame, object, &name)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::Index => {
-                    let destination = self.register(frame)?;
-                    let conditional = self.boolean(frame)?;
-                    let object = self.register(frame)?;
-                    let key = self.register(frame)?;
-                    let object = self.get(frame, object)?.clone();
-                    let key = self.get(frame, key)?.clone();
-                    let value = if conditional && object == GenericValue::Null {
-                        GenericValue::Null
-                    } else {
-                        self.get_index(object, key)?
-                    };
-                    self.set(frame, destination, value)?;
-                },
-                Op::IndexI => {
-                    let destination = self.register(frame)?;
-                    let conditional = self.boolean(frame)?;
-                    let object = self.register(frame)?;
-                    let key = self.f32(frame)?;
-                    let object = self.get(frame, object)?.clone();
-                    let value = if conditional && object == GenericValue::Null {
-                        GenericValue::Null
-                    } else {
-                        self.get_index(object, key.into())?
-                    };
-                    self.set(frame, destination, value)?;
-                },
-                Op::Call => {
-                    let destination = self.register(frame)?;
-                    let conditional = self.boolean(frame)?;
-                    let callee = self.register(frame)?;
-                    let args = self.arguments(frame)?;
-                    let callee = self.get(frame, callee)?.clone();
-                    let value = if conditional && callee == GenericValue::Null {
-                        GenericValue::Null
-                    } else {
-                        self.invoke(callee, args, frame)?
-                    };
-                    self.set(frame, destination, value)?;
-                },
-                Op::FunctionCall => {
-                    let destination = self.register(frame)?;
-                    let function = FunctionId(self.u32(frame)?);
-                    let args = self.arguments(frame)?;
-                    let value = self.invoke_function(function, args, frame)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::SuperCall => {
-                    let destination = self.register(frame)?;
-                    let forwards_extra_args = self.boolean(frame)?;
-                    let mut args = self.arguments(frame)?;
-                    if forwards_extra_args {
-                        args.extend(frame.extra_args.iter().cloned().map(|value| (None, value)));
-                    }
-
-                    let value = self.invoke_super(args, frame)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::New => {
-                    let destination = self.register(frame)?;
-                    let has_type = self.boolean(frame)?;
-                    let ty = if has_type {
-                        let ty = self.register(frame)?;
-                        self.get(frame, ty)?.clone()
-                    } else {
-                        GenericValue::Null
-                    };
-                    let value = if self.is_alist_type(&ty) {
-                        let args = self.written_arguments(frame)?;
-                        self.new_alist(args)?
-                    } else {
-                        let args = self.arguments(frame)?;
-                        self.new_object(ty, args)?
-                    };
-                    self.set(frame, destination, value)?;
-                },
-                Op::ModifiedType => {
-                    let destination = self.register(frame)?;
-                    let path = self.path(frame)?;
-                    let count = self.u32(frame)? as usize;
-                    let overrides = (0..count)
-                        .map(|_| {
-                            let name = self.identifier(frame)?;
-                            let register = self.register(frame)?;
-                            Ok((name, self.get(frame, register)?.clone()))
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    let value = GenericValue::ModifiedType(Box::new(ModifiedType { path, overrides }));
-                    self.set(frame, destination, value)?;
-                },
-                Op::MakeList => {
-                    let destination = self.register(frame)?;
-                    let args = self.argument_values(frame)?;
-                    let value = self.make_list(args)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::MakeAlist => {
-                    let destination = self.register(frame)?;
-                    let args = self.argument_values(frame)?;
-                    let value = self.make_alist(args)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::Pick => {
-                    let destination = self.register(frame)?;
-                    let count = self.u32(frame)? as usize;
-                    let mut weighted = Vec::with_capacity(count);
-                    let mut operands = Vec::with_capacity(count);
-                    for _ in 0..count {
-                        let is_weighted = self.boolean(frame)?;
-                        weighted.push(is_weighted);
-                        if is_weighted {
-                            let weight = self.register(frame)?;
-                            operands.push(self.get(frame, weight)?.clone());
-                        }
-
-                        let value = self.register(frame)?;
-                        operands.push(self.get(frame, value)?.clone());
-                    }
-
-                    let value = self.pick(&weighted, operands)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::InRange => {
-                    let destination = self.register(frame)?;
-                    let has_step = self.boolean(frame)?;
-                    let value = self.register(frame)?;
-                    let start = self.register(frame)?;
-                    let end = self.register(frame)?;
-                    let step = if has_step { Some(self.register(frame)?) } else { None };
-                    let value = self.get(frame, value)?.clone();
-                    let start = self.get(frame, start)?.clone();
-                    let end = self.get(frame, end)?.clone();
-                    let step = match step {
-                        Some(step) => self.get(frame, step)?.clone(),
-                        None => 1.into(),
-                    };
-                    let value = self.in_range(value, start, end, step)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::Range => {
-                    let destination = self.register(frame)?;
-                    let has_step = self.boolean(frame)?;
-                    let start = self.register(frame)?;
-                    let end = self.register(frame)?;
-                    let step = if has_step { Some(self.register(frame)?) } else { None };
-                    let start = self.number(self.get(frame, start)?)?;
-                    let end = self.number(self.get(frame, end)?)?;
-                    let step = match step {
-                        Some(step) => self.number(self.get(frame, step)?)?,
-                        None => 1.0,
-                    };
-                    self.set(frame, destination, GenericValue::Range(RangeValue { start, end, step }))?;
-                },
-                Op::IterInit => {
-                    let destination = self.register(frame)?;
-                    let ty = if self.boolean(frame)? {
-                        Some(self.path(frame)?)
-                    } else {
-                        None
-                    };
-
-                    let value_is_associated = self.boolean(frame)?;
-                    let list = self.register(frame)?;
-                    let value = self.get(frame, list)?.clone();
-                    let iterator = self.iterator(value, ty, value_is_associated)?;
-                    self.set(frame, destination, GenericValue::Iterator(iterator))?;
-                },
-                Op::IterNext => {
-                    let destination = self.register(frame)?;
-                    let iterator = self.register(frame)?;
-                    let iterator = self.iterator_id(self.get(frame, iterator)?.clone())?;
-                    let value = self.iterator_next(iterator)?;
-                    self.set(frame, destination, value.into())?;
-                },
-                Op::IterValue => {
-                    let destination = self.register(frame)?;
-                    let iterator = self.register(frame)?;
-                    let iterator = self.iterator_id(self.get(frame, iterator)?.clone())?;
-                    let value = self.iterator_value(iterator)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::IterKey => {
-                    let destination = self.register(frame)?;
-                    let iterator = self.register(frame)?;
-                    let iterator = self.iterator_id(self.get(frame, iterator)?.clone())?;
-                    let value = self.iterator_key(iterator)?;
-                    self.set(frame, destination, value)?;
-                },
-                Op::RangeTest => {
-                    let destination = self.register(frame)?;
-                    let current = self.register(frame)?;
-                    let end = self.register(frame)?;
-                    let step = self.register(frame)?;
-                    let current = self.number(self.get(frame, current)?)?;
-                    let end = self.number(self.get(frame, end)?)?;
-                    let step = self.number(self.get(frame, step)?)?;
-                    let value = match step.partial_cmp(&0.0) {
-                        Some(std::cmp::Ordering::Greater) => current <= end,
-                        Some(std::cmp::Ordering::Less) => current >= end,
-                        _ => return Err(self.fault(FaultKind::InvalidOperation("range step must be nonzero".into()))),
-                    };
-                    self.set(frame, destination, value.into())?;
-                },
-                Op::SetField => {
-                    let name = self.identifier(frame)?;
-                    let access = self.enum_operand::<Access>(frame, "access")?;
-                    let object = self.register(frame)?;
-                    let value = self.register(frame)?;
-                    let object = self.get(frame, object)?.clone();
-                    let value = self.get(frame, value)?.clone();
-                    if !(object == GenericValue::Null && matches!(access, Access::SafeDot | Access::SafeColon)) {
-                        self.write_field(object, name, value)?;
-                    }
-                },
-                Op::SetIndex => {
-                    let conditional = self.boolean(frame)?;
-                    let object = self.register(frame)?;
-                    let key = self.register(frame)?;
-                    let value = self.register(frame)?;
-                    let object = self.get(frame, object)?.clone();
-                    let key = self.get(frame, key)?.clone();
-                    let value = self.get(frame, value)?.clone();
-
-                    if conditional && object == GenericValue::Null {
-                        continue;
-                    }
-
-                    self.set_index(object.clone(), key.clone(), value.clone())?;
-
-                    if matches!(object, GenericValue::ArgList(id) | GenericValue::List(id) if Some(id) == frame.args)
-                        && let GenericValue::Num(index) = key
-                    {
-                        let index = (index as usize).wrapping_sub(1);
-                        if index < self.function(frame.function)?.parameter_count as usize
-                            && let Some(slot) = frame.registers.get_mut(index)
-                        {
-                            *slot = value;
-                        }
-                    }
-                },
-                Op::Jump => {
-                    frame.ip = self.jump_target(frame)?;
-                },
-                Op::JumpIfFalse => {
-                    let target = self.jump_target(frame)?;
-                    let condition = self.register(frame)?;
-                    if !self.get(frame, condition)?.truthy() {
-                        frame.ip = target;
-                    }
-                },
-                Op::Leave => {
-                    let regions = self.u32(frame)?;
-                    let target = self.jump_target(frame)?;
-                    return Ok(Flow::Leave { regions, target });
-                },
-                Op::Return => {
-                    return Ok(Flow::Return);
-                },
-                Op::ReturnValue => {
-                    let source = self.register(frame)?;
-                    frame.this = self.get(frame, source)?.clone();
-                    return Ok(Flow::Return);
-                },
-                Op::ReturnValueI => {
-                    frame.this = self.f32(frame)?.into();
-                    return Ok(Flow::Return);
-                },
-                Op::ReturnNull => {
-                    frame.this = GenericValue::Null;
-                    return Ok(Flow::Return);
-                },
-                Op::Del => {
-                    let source = self.register(frame)?;
-                    let value = self.get(frame, source)?.clone();
-                    self.delete(value)?;
-                },
-                Op::Throw => {
-                    let source = self.register(frame)?;
-                    let value = self.get(frame, source)?.clone();
-
-                    return Err(self.throw(value));
-                },
-                Op::Output => match self.enum_operand::<OutputTargetKind>(frame, "output target")? {
-                    OutputTargetKind::Value | OutputTargetKind::Index => {
-                        return Err(self.fault(FaultKind::Blocked("output".into())));
+                        return Ok(());
                     },
-                    OutputTargetKind::Field => {
-                        let name = self.identifier(frame)?;
-                        let _access = self.enum_operand::<Access>(frame, "access")?;
-                        let object = self.register(frame)?;
-                        let value = self.register(frame)?;
-                        if *self.get(frame, object)? != GenericValue::World || name.as_str() != vars::LOG {
-                            return Err(self.fault(FaultKind::Blocked("output".into())));
-                        }
+                    Err(uncaught) => fault = uncaught,
+                },
+                Region::Catch => {},
+                Region::Spawn { resume } => {
+                    if fault.kind.is_catchable() || fault.kind == FaultKind::Sleep {
+                        self.finish_spawn(frame, fault)?;
+                        frame.ip = resume;
 
-                        let value = self.get(frame, value)?.clone();
-                        let text = strip_text_macros(&self.text_of(&value));
-                        self.runtime.output.push(text);
-                    },
-                },
-                Op::TryCatch => {
-                    let body = self.jump_target(frame)?;
-                    let catch = self.jump_target(frame)?;
-                    let flow = match self.execute_from(frame, body) {
-                        Err(fault) => {
-                            self.catch(fault)?;
-                            self.execute_from(frame, catch)?
-                        },
-                        Ok(flow) => flow,
-                    };
-
-                    match flow {
-                        Flow::Leave { regions: 1, target } => frame.ip = target,
-                        Flow::Leave { regions, target } if regions > 1 => {
-                            return Ok(Flow::Leave {
-                                regions: regions - 1,
-                                target,
-                            });
-                        },
-                        flow => return Ok(flow),
-                    }
-                },
-                Op::Spawn => {
-                    let body = self.jump_target(frame)?;
-                    let resume = frame.ip;
-                    match self.execute_from(frame, body) {
-                        Ok(Flow::Return) => return Ok(Flow::Return),
-                        Ok(Flow::Leave { .. }) => {
-                            return Err(self.fault(FaultKind::InvalidOperation("leave out of a spawn".into())));
-                        },
-                        Ok(Flow::EndSpawn) => {},
-                        Err(fault) if matches!(fault.kind, FaultKind::Thrown(_)) => self.thrown = None,
-                        Err(fault) if fault.kind == FaultKind::Sleep => {},
-                        Err(fault) => return Err(fault),
-                    }
-
-                    frame.ip = resume;
-                },
-                Op::EndSpawn => return Ok(Flow::EndSpawn),
-                Op::CatchValue => {
-                    let destination = self.register(frame)?;
-                    let value = self.thrown.take().unwrap_or_default();
-                    self.set(frame, destination, value)?;
-                },
-                Op::Blocked => {
-                    let reason = self.string(frame)?.to_owned();
-                    return Err(self.fault(FaultKind::Blocked(reason)));
-                },
-                Op::Trap => {
-                    let reason = self.string(frame)?.to_owned();
-                    return Err(self.fault(FaultKind::Trap(reason)));
-                },
-                Op::DefaultParameter => {
-                    let parameter = self.register(frame)?;
-                    let source = self.register(frame)?;
-                    let value = self.get(frame, source)?.clone();
-                    let slot = frame
-                        .registers
-                        .get_mut(usize::from(parameter.0))
-                        .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
-                    if *slot == GenericValue::Omitted {
-                        *slot = value;
+                        return Ok(());
                     }
                 },
             }
         }
+
+        Err(fault)
+    }
+
+    /// BYOND runs a `spawn` body in a copy of the proc. A `try` around the `spawn` catches an error in the
+    /// copy, which then runs the rest of the proc too
+    fn finish_spawn(&mut self, frame: &Frame, fault: Fault) -> Result<()> {
+        let is_caught = frame.regions.iter().any(|region| matches!(region, Region::Try { .. }));
+        if !is_caught || fault.kind == FaultKind::Sleep {
+            self.thrown = None;
+
+            return Ok(());
+        }
+
+        if self.depth >= self.limits.call_depth {
+            return Err(self.fault(FaultKind::CallDepth));
+        }
+
+        let mut copy = self.copy_frame(frame)?;
+        copy.regions.retain(|region| !matches!(region, Region::Spawn { .. }));
+        self.depth += 1;
+        let result = self.recover(&mut copy, fault).and_then(|()| self.execute(&mut copy));
+        self.depth -= 1;
+
+        match result {
+            Err(fault) if !fault.kind.is_catchable() && fault.kind != FaultKind::Sleep => Err(fault),
+            _ => {
+                self.thrown = None;
+
+                Ok(())
+            },
+        }
+    }
+
+    fn copy_frame(&mut self, frame: &Frame) -> Result<Frame> {
+        self.reserve(frame.registers.len().saturating_add(frame.slots.len()))?;
+        let mut copy = frame.clone();
+        for register in &mut copy.registers {
+            let GenericValue::Iterator(id) = register else {
+                continue;
+            };
+
+            // both copies go on with the same loop
+            if let Some(state) = self.iterators.get(id.0 as usize).cloned() {
+                *id = IteratorId(u32::try_from(self.iterators.len()).map_err(|_| self.fault(FaultKind::Memory))?);
+                self.iterators.push(state);
+            }
+        }
+
+        Ok(copy)
+    }
+
+    fn leave(&mut self, frame: &mut Frame, regions: u32, target: usize) -> Result<()> {
+        for _ in 0..regions {
+            let reason = match frame.regions.pop() {
+                Some(Region::Try { .. } | Region::Catch) => continue,
+                Some(Region::Spawn { .. }) => "leave out of a spawn",
+                None => "leave outside a try",
+            };
+
+            return Err(self.fault(FaultKind::InvalidOperation(reason.into())));
+        }
+
+        frame.ip = target;
+
+        Ok(())
+    }
+
+    /// Runs an opcode that never calls a proc
+    fn step(&mut self, op: Op, frame: &mut Frame) -> Result<ControlFlow<()>> {
+        match op {
+            Op::Nop => {},
+            Op::MoveConst => {
+                let destination = self.register(frame)?;
+                let id = ConstantId(self.u32(frame)?);
+                let value = self
+                    .module
+                    .constants
+                    .get(id.0 as usize)
+                    .cloned()
+                    .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
+                let value = self.constant(&value)?;
+                self.set(frame, destination, value)?;
+            },
+            Op::MoveImm => {
+                let destination = self.register(frame)?;
+                let value = self.f32(frame)?;
+                self.set(frame, destination, value.into())?;
+            },
+            Op::Move => {
+                let destination = self.register(frame)?;
+                let source = self.register(frame)?;
+                let value = self.get(frame, source)?.clone();
+                self.set(frame, destination, value)?;
+            },
+            Op::StoreVar => {
+                let name = self.identifier(frame)?;
+                let source = self.register(frame)?;
+                let value = self.get(frame, source)?.clone();
+                self.write_name(frame, name, value)?;
+            },
+            Op::InitVar => {
+                let name = self.identifier(frame)?;
+                let source = self.register(frame)?;
+                let value = self.get(frame, source)?.clone();
+                self.initialize_name(frame, name, value)?;
+            },
+            Op::LoadSlot => {
+                let destination = self.register(frame)?;
+                let slot = self.u32(frame)? as usize;
+                let value = frame
+                    .slots
+                    .get(slot)
+                    .cloned()
+                    .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
+                self.set(frame, destination, value)?;
+            },
+            Op::StoreSlot => {
+                let slot = self.u32(frame)? as usize;
+                let source = self.register(frame)?;
+                let value = self.get(frame, source)?.clone();
+                *frame
+                    .slots
+                    .get_mut(slot)
+                    .ok_or_else(|| self.fault(FaultKind::InvalidReference))? = value;
+            },
+            Op::LoadStatic => {
+                let destination = self.register(frame)?;
+                let id = self.static_id(frame)?;
+                let value = self
+                    .runtime
+                    .heap
+                    .static_value(Static::Local(id))
+                    .cloned()
+                    .unwrap_or_default();
+                self.set(frame, destination, value)?;
+            },
+            Op::StoreStatic | Op::InitStatic => {
+                let id = self.static_id(frame)?;
+                let source = self.register(frame)?;
+                let value = self.get(frame, source)?.clone();
+                // an initialized static stays untouched, so the journal does not see a write
+                if op == Op::StoreStatic || self.runtime.heap.static_value(Static::Local(id)).is_none() {
+                    *self.runtime.heap.static_value_mut(Static::Local(id)) = Some(value);
+                }
+            },
+            Op::LoadBuiltin => {
+                let destination = self.register(frame)?;
+                let builtin = self.enum_operand::<Builtin>(frame, "builtin")?;
+                let value = self.builtin_value(frame, builtin)?;
+                self.set(frame, destination, value)?;
+            },
+            Op::StoreBuiltin => {
+                let builtin = self.enum_operand::<Builtin>(frame, "builtin")?;
+                let source = self.register(frame)?;
+                let value = self.get(frame, source)?.clone();
+                match builtin {
+                    Builtin::ThisProc => frame.this = value,
+                    _ => return Err(self.fault(FaultKind::InvalidOperation("builtin is not assignable".into()))),
+                }
+            },
+            Op::Unary => {
+                let destination = self.register(frame)?;
+                let op = self.enum_operand::<Unary>(frame, "unary")?;
+                let source = self.register(frame)?;
+                let value = self.get(frame, source)?.clone();
+                let value = self.unary(op, value)?;
+                self.set(frame, destination, value)?;
+            },
+            Op::Binary => {
+                let destination = self.register(frame)?;
+                let op = self.enum_operand::<Binary>(frame, "binary")?;
+                let left = self.register(frame)?;
+                let right = self.register(frame)?;
+                let left = self.get(frame, left)?.clone();
+                let right = self.get(frame, right)?.clone();
+                let value = self.binary(op, left, right)?;
+                self.set(frame, destination, value)?;
+            },
+            Op::BinaryI => {
+                let destination = self.register(frame)?;
+                let op = self.enum_operand::<Binary>(frame, "binary")?;
+                let left = self.register(frame)?;
+                let right = self.f32(frame)?;
+                let left = self.get(frame, left)?.clone();
+                let value = self.binary(op, left, right.into())?;
+                self.set(frame, destination, value)?;
+            },
+            Op::CompoundBinary => {
+                let destination = self.register(frame)?;
+                let op = self.enum_operand::<Binary>(frame, "binary")?;
+                let left = self.register(frame)?;
+                let right = self.register(frame)?;
+                let left = self.get(frame, left)?.clone();
+                let right = self.get(frame, right)?.clone();
+                let value = self.compound_binary(op, left, right)?;
+                self.set(frame, destination, value)?;
+            },
+            Op::CompoundBinaryI => {
+                let destination = self.register(frame)?;
+                let op = self.enum_operand::<Binary>(frame, "binary")?;
+                let left = self.register(frame)?;
+                let right = self.f32(frame)?;
+                let left = self.get(frame, left)?.clone();
+                let value = self.compound_binary(op, left, right.into())?;
+                self.set(frame, destination, value)?;
+            },
+            Op::Initial => {
+                let destination = self.register(frame)?;
+                let has_object = self.boolean(frame)?;
+                let name = self.identifier(frame)?;
+                let object = if has_object { Some(self.register(frame)?) } else { None };
+                let object = object.map(|object| self.get(frame, object).cloned()).transpose()?;
+                let value = self.initial_value(frame, object, &name)?;
+                self.set(frame, destination, value)?;
+            },
+            Op::ModifiedType => {
+                let destination = self.register(frame)?;
+                let path = self.path(frame)?;
+                let count = self.u32(frame)? as usize;
+                let overrides = (0..count)
+                    .map(|_| {
+                        let name = self.identifier(frame)?;
+                        let register = self.register(frame)?;
+                        Ok((name, self.get(frame, register)?.clone()))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let value = GenericValue::ModifiedType(Box::new(ModifiedType { path, overrides }));
+                self.set(frame, destination, value)?;
+            },
+            Op::MakeList => {
+                let destination = self.register(frame)?;
+                let args = self.argument_values(frame)?;
+                let value = self.make_list(args)?;
+                self.set(frame, destination, value)?;
+            },
+            Op::MakeAlist => {
+                let destination = self.register(frame)?;
+                let args = self.argument_values(frame)?;
+                let value = self.make_alist(args)?;
+                self.set(frame, destination, value)?;
+            },
+            Op::Pick => {
+                let destination = self.register(frame)?;
+                let count = self.u32(frame)? as usize;
+                let mut weighted = Vec::with_capacity(count);
+                let mut operands = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let is_weighted = self.boolean(frame)?;
+                    weighted.push(is_weighted);
+                    if is_weighted {
+                        let weight = self.register(frame)?;
+                        operands.push(self.get(frame, weight)?.clone());
+                    }
+
+                    let value = self.register(frame)?;
+                    operands.push(self.get(frame, value)?.clone());
+                }
+
+                let value = self.pick(&weighted, operands)?;
+                self.set(frame, destination, value)?;
+            },
+            Op::InRange => {
+                let destination = self.register(frame)?;
+                let has_step = self.boolean(frame)?;
+                let value = self.register(frame)?;
+                let start = self.register(frame)?;
+                let end = self.register(frame)?;
+                let step = if has_step { Some(self.register(frame)?) } else { None };
+                let value = self.get(frame, value)?.clone();
+                let start = self.get(frame, start)?.clone();
+                let end = self.get(frame, end)?.clone();
+                let step = match step {
+                    Some(step) => self.get(frame, step)?.clone(),
+                    None => 1.into(),
+                };
+                let value = self.in_range(value, start, end, step)?;
+                self.set(frame, destination, value)?;
+            },
+            Op::Range => {
+                let destination = self.register(frame)?;
+                let has_step = self.boolean(frame)?;
+                let start = self.register(frame)?;
+                let end = self.register(frame)?;
+                let step = if has_step { Some(self.register(frame)?) } else { None };
+                let start = self.number(self.get(frame, start)?)?;
+                let end = self.number(self.get(frame, end)?)?;
+                let step = match step {
+                    Some(step) => self.number(self.get(frame, step)?)?,
+                    None => 1.0,
+                };
+                self.set(frame, destination, GenericValue::Range(RangeValue { start, end, step }))?;
+            },
+            Op::IterInit => {
+                let destination = self.register(frame)?;
+                let ty = if self.boolean(frame)? {
+                    Some(self.path(frame)?)
+                } else {
+                    None
+                };
+
+                let value_is_associated = self.boolean(frame)?;
+                let list = self.register(frame)?;
+                let value = self.get(frame, list)?.clone();
+                let iterator = self.iterator(value, ty, value_is_associated)?;
+                self.set(frame, destination, GenericValue::Iterator(iterator))?;
+            },
+            Op::IterNext => {
+                let destination = self.register(frame)?;
+                let iterator = self.register(frame)?;
+                let iterator = self.iterator_id(self.get(frame, iterator)?.clone())?;
+                let value = self.iterator_next(iterator)?;
+                self.set(frame, destination, value.into())?;
+            },
+            Op::IterValue => {
+                let destination = self.register(frame)?;
+                let iterator = self.register(frame)?;
+                let iterator = self.iterator_id(self.get(frame, iterator)?.clone())?;
+                let value = self.iterator_value(iterator)?;
+                self.set(frame, destination, value)?;
+            },
+            Op::IterKey => {
+                let destination = self.register(frame)?;
+                let iterator = self.register(frame)?;
+                let iterator = self.iterator_id(self.get(frame, iterator)?.clone())?;
+                let value = self.iterator_key(iterator)?;
+                self.set(frame, destination, value)?;
+            },
+            Op::RangeTest => {
+                let destination = self.register(frame)?;
+                let current = self.register(frame)?;
+                let end = self.register(frame)?;
+                let step = self.register(frame)?;
+                let current = self.number(self.get(frame, current)?)?;
+                let end = self.number(self.get(frame, end)?)?;
+                let step = self.number(self.get(frame, step)?)?;
+                let value = match step.partial_cmp(&0.0) {
+                    Some(std::cmp::Ordering::Greater) => current <= end,
+                    Some(std::cmp::Ordering::Less) => current >= end,
+                    _ => return Err(self.fault(FaultKind::InvalidOperation("range step must be nonzero".into()))),
+                };
+                self.set(frame, destination, value.into())?;
+            },
+            Op::SetField => {
+                let name = self.identifier(frame)?;
+                let access = self.enum_operand::<Access>(frame, "access")?;
+                let object = self.register(frame)?;
+                let value = self.register(frame)?;
+                let object = self.get(frame, object)?.clone();
+                let value = self.get(frame, value)?.clone();
+                if !(object == GenericValue::Null && matches!(access, Access::SafeDot | Access::SafeColon)) {
+                    self.write_field(object, name, value)?;
+                }
+            },
+            Op::SetIndex => {
+                let conditional = self.boolean(frame)?;
+                let object = self.register(frame)?;
+                let key = self.register(frame)?;
+                let value = self.register(frame)?;
+                let object = self.get(frame, object)?.clone();
+                let key = self.get(frame, key)?.clone();
+                let value = self.get(frame, value)?.clone();
+
+                if conditional && object == GenericValue::Null {
+                    return Ok(ControlFlow::Continue(()));
+                }
+
+                self.set_index(object.clone(), key.clone(), value.clone())?;
+
+                if matches!(object, GenericValue::ArgList(id) | GenericValue::List(id) if Some(id) == frame.args)
+                    && let GenericValue::Num(index) = key
+                {
+                    let index = (index as usize).wrapping_sub(1);
+                    if index < self.function(frame.function)?.parameter_count as usize
+                        && let Some(slot) = frame.registers.get_mut(index)
+                    {
+                        *slot = value;
+                    }
+                }
+            },
+            Op::Jump => {
+                frame.ip = self.jump_target(frame)?;
+            },
+            Op::JumpIfFalse => {
+                let target = self.jump_target(frame)?;
+                let condition = self.register(frame)?;
+                if !self.get(frame, condition)?.truthy() {
+                    frame.ip = target;
+                }
+            },
+            Op::Leave => {
+                let regions = self.u32(frame)?;
+                let target = self.jump_target(frame)?;
+                self.leave(frame, regions, target)?;
+            },
+            Op::Return => return Ok(ControlFlow::Break(())),
+            Op::ReturnValue => {
+                let source = self.register(frame)?;
+                frame.this = self.get(frame, source)?.clone();
+                return Ok(ControlFlow::Break(()));
+            },
+            Op::ReturnValueI => {
+                frame.this = self.f32(frame)?.into();
+                return Ok(ControlFlow::Break(()));
+            },
+            Op::ReturnNull => {
+                frame.this = GenericValue::Null;
+                return Ok(ControlFlow::Break(()));
+            },
+            Op::Del => {
+                let source = self.register(frame)?;
+                let value = self.get(frame, source)?.clone();
+                self.delete(value)?;
+            },
+            Op::TryCatch => {
+                let body = self.jump_target(frame)?;
+                let catch = self.jump_target(frame)?;
+                frame.regions.push(Region::Try { catch });
+                frame.ip = body;
+            },
+            Op::Spawn => {
+                let body = self.jump_target(frame)?;
+                frame.regions.push(Region::Spawn { resume: frame.ip });
+                frame.ip = body;
+            },
+            Op::EndSpawn => loop {
+                match frame.regions.pop() {
+                    Some(Region::Spawn { resume }) => {
+                        frame.ip = resume;
+                        break;
+                    },
+                    Some(Region::Try { .. } | Region::Catch) => {},
+                    None => return Ok(ControlFlow::Break(())),
+                }
+            },
+            Op::CatchValue => {
+                let destination = self.register(frame)?;
+                let value = self.thrown.take().unwrap_or_default();
+                self.set(frame, destination, value)?;
+            },
+            Op::Blocked => {
+                let reason = self.string(frame)?.to_owned();
+                return Err(self.fault(FaultKind::Blocked(reason)));
+            },
+            Op::Trap => {
+                let reason = self.string(frame)?.to_owned();
+                return Err(self.fault(FaultKind::Trap(reason)));
+            },
+            Op::DefaultParameter => {
+                let parameter = self.register(frame)?;
+                let source = self.register(frame)?;
+                let value = self.get(frame, source)?.clone();
+                let slot = frame
+                    .registers
+                    .get_mut(usize::from(parameter.0))
+                    .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
+                if *slot == GenericValue::Omitted {
+                    *slot = value;
+                }
+            },
+            Op::LoadVar
+            | Op::Interpolate
+            | Op::AccessField
+            | Op::Index
+            | Op::IndexI
+            | Op::Call
+            | Op::FunctionCall
+            | Op::SuperCall
+            | Op::New
+            | Op::Throw
+            | Op::Output => {
+                unreachable!("execute() runs {op:?}")
+            },
+        }
+
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn load_var(&mut self, frame: &mut Frame) -> Result<()> {
+        let destination = self.register(frame)?;
+        let name = self.identifier(frame)?;
+        let value = self.read_name(frame, &name)?;
+
+        self.set(frame, destination, value)
+    }
+
+    fn interpolate(&mut self, frame: &mut Frame) -> Result<()> {
+        let destination = self.register(frame)?;
+        let value_count = self.u32(frame)? as usize;
+        let chunk_count = self.u32(frame)? as usize;
+        let chunks = (0..chunk_count)
+            .map(|_| self.string(frame).map(ToOwned::to_owned))
+            .collect::<Result<Vec<_>>>()?;
+        let registers = (0..value_count)
+            .map(|_| self.register(frame))
+            .collect::<Result<Vec<_>>>()?;
+        let mut output = String::new();
+        for (index, chunk) in chunks.iter().enumerate() {
+            output.push_str(chunk);
+            if let Some(value) = registers.get(index) {
+                let value = self.get(frame, *value)?.clone();
+                if matches!(value, GenericValue::Object(_) | GenericValue::Proc(_)) {
+                    self.is_cacheable = false;
+                }
+
+                let is_leading = output.is_empty();
+                output.push_str(&self.embedded_text(&value, is_leading));
+            }
+
+            if output.len() > self.limits.text_bytes {
+                return Err(self.fault(FaultKind::Memory));
+            }
+        }
+
+        let value = self.text(output)?;
+
+        self.set(frame, destination, value)
+    }
+
+    fn access(&mut self, frame: &mut Frame) -> Result<()> {
+        let destination = self.register(frame)?;
+        let name = self.identifier(frame)?;
+        let access = self.enum_operand::<Access>(frame, "access")?;
+        let method = self.boolean(frame)?;
+        let object = self.register(frame)?;
+        let object = self.get(frame, object)?.clone();
+        let value = self.access_field(object, name, access, method)?;
+
+        self.set(frame, destination, value)
+    }
+
+    fn index(&mut self, frame: &mut Frame) -> Result<()> {
+        let destination = self.register(frame)?;
+        let conditional = self.boolean(frame)?;
+        let object = self.register(frame)?;
+        let key = self.register(frame)?;
+        let object = self.get(frame, object)?.clone();
+        let key = self.get(frame, key)?.clone();
+        let value = if conditional && object == GenericValue::Null {
+            GenericValue::Null
+        } else {
+            self.get_index(object, key)?
+        };
+
+        self.set(frame, destination, value)
+    }
+
+    fn index_immediate(&mut self, frame: &mut Frame) -> Result<()> {
+        let destination = self.register(frame)?;
+        let conditional = self.boolean(frame)?;
+        let object = self.register(frame)?;
+        let key = self.f32(frame)?;
+        let object = self.get(frame, object)?.clone();
+        let value = if conditional && object == GenericValue::Null {
+            GenericValue::Null
+        } else {
+            self.get_index(object, key.into())?
+        };
+
+        self.set(frame, destination, value)
+    }
+
+    fn call_value(&mut self, frame: &mut Frame) -> Result<()> {
+        let destination = self.register(frame)?;
+        let conditional = self.boolean(frame)?;
+        let callee = self.register(frame)?;
+        let args = self.arguments(frame)?;
+        let callee = self.get(frame, callee)?.clone();
+        let value = if conditional && callee == GenericValue::Null {
+            GenericValue::Null
+        } else {
+            self.invoke(callee, args, frame)?
+        };
+
+        self.set(frame, destination, value)
+    }
+
+    fn call_direct(&mut self, frame: &mut Frame) -> Result<()> {
+        let destination = self.register(frame)?;
+        let function = FunctionId(self.u32(frame)?);
+        let args = self.arguments(frame)?;
+        let value = self.invoke_function(function, args, frame)?;
+
+        self.set(frame, destination, value)
+    }
+
+    fn call_super(&mut self, frame: &mut Frame) -> Result<()> {
+        let destination = self.register(frame)?;
+        let forwards_extra_args = self.boolean(frame)?;
+        let mut args = self.arguments(frame)?;
+        if forwards_extra_args {
+            args.extend(frame.extra_args.iter().cloned().map(|value| (None, value)));
+        }
+
+        let value = self.invoke_super(args, frame)?;
+
+        self.set(frame, destination, value)
+    }
+
+    fn create(&mut self, frame: &mut Frame) -> Result<()> {
+        let destination = self.register(frame)?;
+        let has_type = self.boolean(frame)?;
+        let ty = if has_type {
+            let ty = self.register(frame)?;
+            self.get(frame, ty)?.clone()
+        } else {
+            GenericValue::Null
+        };
+        let value = if self.is_alist_type(&ty) {
+            let args = self.written_arguments(frame)?;
+            self.new_alist(args)?
+        } else {
+            let args = self.arguments(frame)?;
+            self.new_object(ty, args)?
+        };
+
+        self.set(frame, destination, value)
+    }
+
+    fn throw_value(&mut self, frame: &mut Frame) -> Result<()> {
+        let source = self.register(frame)?;
+        let value = self.get(frame, source)?.clone();
+
+        Err(self.throw(value))
+    }
+
+    fn output(&mut self, frame: &mut Frame) -> Result<()> {
+        match self.enum_operand::<OutputTargetKind>(frame, "output target")? {
+            OutputTargetKind::Value | OutputTargetKind::Index => {
+                return Err(self.fault(FaultKind::Blocked("output".into())));
+            },
+            OutputTargetKind::Field => {
+                let name = self.identifier(frame)?;
+                let _access = self.enum_operand::<Access>(frame, "access")?;
+                let object = self.register(frame)?;
+                let value = self.register(frame)?;
+                if *self.get(frame, object)? != GenericValue::World || name.as_str() != vars::LOG {
+                    return Err(self.fault(FaultKind::Blocked("output".into())));
+                }
+
+                let value = self.get(frame, value)?.clone();
+                let text = strip_text_macros(&self.text_of(&value));
+                self.runtime.output.push(text);
+            },
+        }
+
+        Ok(())
     }
 
     fn bytes<const N: usize>(&self, frame: &mut Frame) -> Result<[u8; N]> {
@@ -1939,34 +2083,7 @@ impl Evaluator<'_> {
     pub fn read_field(&mut self, object: GenericValue, name: &Identifier) -> Result<GenericValue> {
         let key = name.as_str();
         match object {
-            GenericValue::World => Ok(match key {
-                "time" | "timeofday" | "tick_usage" => 0.0.into(),
-                "tick_lag" => 1.0.into(),
-                "maxx" => (self.runtime.world.size[0] as f32).into(),
-                "maxy" => (self.runtime.world.size[1] as f32).into(),
-                "maxz" => (self.runtime.world.size[2] as f32).into(),
-                vars::LOG => GenericValue::Null,
-                vars::CONTENTS => {
-                    self.is_cacheable = false;
-                    let values = self
-                        .runtime
-                        .heap
-                        .objects()
-                        .filter(|(_, object)| object.instance.is_some())
-                        .map(|(id, _)| (GenericValue::Object(id), None))
-                        .collect::<Vec<_>>();
-                    self.list(values)?
-                },
-                vars::TYPE => self.type_path(self.world_type()),
-                _ => {
-                    let world = self
-                        .runtime
-                        .world_object
-                        .ok_or_else(|| self.fault(FaultKind::MissingVariable(format!("world.{key}"))))?;
-
-                    return self.read_field(GenericValue::Object(world), name);
-                },
-            }),
+            GenericValue::World => self.read_world_field(name),
             GenericValue::Global => {
                 let global = self.runtime.global.map(GenericValue::Object).unwrap_or_default();
                 self.read_field(global, name)
@@ -1977,177 +2094,230 @@ impl Evaluator<'_> {
                 vars::PARENT_TYPE | vars::TAG => Ok(GenericValue::Null),
                 _ => Err(self.fault(FaultKind::MissingVariable(format!("list.{key}")))),
             },
-            GenericValue::Path(path) => {
-                let ty = self
-                    .tree
-                    .id_of(&path)
-                    .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
-
-                match key {
-                    vars::TYPE => {
-                        return Ok(GenericValue::Path(path));
-                    },
-                    vars::PARENT_TYPE => {
-                        return Ok(self.parent_path(ty));
-                    },
-                    _ => {},
-                }
-
-                if let Some(initializer) = self.module.index.inherited_initializer(self.tree, ty, name) {
-                    self.reserve(1)?;
-                    let dummy = self
-                        .runtime
-                        .heap
-                        .alloc_object(Object::new(ty))
-                        .map_err(|kind| self.fault(kind))?;
-                    return self.call(initializer, Some(dummy), Vec::new());
-                }
-
-                let value = self
-                    .tree
-                    .var_inherited(ty, name)
-                    .map(|variable| variable.value.clone())
-                    .ok_or_else(|| self.fault(FaultKind::MissingVariable(key.into())))?;
-
-                self.constant(&value)
-            },
-            GenericValue::Object(id) => {
-                if matches!(key, vars::OVERLAYS | vars::UNDERLAYS) {
-                    self.appearance_reads.insert(id);
-                }
-
-                if key == vars::VARS {
-                    return self.read_vars(id);
-                }
-
-                if let Some(origin) = self.origin
-                    && let Some(object) = self.runtime.heap.object(id)
-                    && object.instance.is_some()
-                {
-                    let origin_position = self.runtime.world.position(&self.runtime.heap, origin);
-                    let object_position = self.runtime.world.position(&self.runtime.heap, id);
-                    if let (Some(origin), Some(object)) = (origin_position, object_position) {
-                        if origin.z != object.z || origin.x.abs_diff(object.x) > 1 || origin.y.abs_diff(object.y) > 1 {
-                            self.is_cacheable = false;
-                        }
-                    } else if !self
-                        .tree
-                        .roots()
-                        .area
-                        .is_some_and(|area| self.tree.is_subtype_of(object.ty, area))
-                    {
-                        self.is_cacheable = false;
-                    }
-                }
-
-                let object = self
-                    .runtime
-                    .heap
-                    .object(id)
-                    .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
-
-                match key {
-                    vars::APPEARANCE => {
-                        let vars = object.vars.clone();
-                        // the appearance of a `/mutable_appearance` is a plain one
-                        let ty = match self.is_mutable_appearance(object.ty) {
-                            true => self.required_type(IntrinsicType::Image)?,
-                            false => object.ty,
-                        };
-                        self.reserve(vars.len() + 1)?;
-                        let mut copy = Object::new(ty);
-                        copy.vars = vars;
-                        return self
-                            .runtime
-                            .heap
-                            .alloc_object(copy)
-                            .map(GenericValue::Object)
-                            .map_err(|kind| self.fault(kind));
-                    },
-                    vars::TYPE => return Ok(self.type_path(Some(object.ty))),
-                    vars::PARENT_TYPE => return Ok(self.parent_path(object.ty)),
-                    vars::LOC => return Ok(object.loc.map(GenericValue::Object).unwrap_or_default()),
-                    vars::X | vars::Y | vars::Z if self.is_atom_or_image(object.ty) => {
-                        self.position_sensitive = true;
-                        let position = self.runtime.world.position(&self.runtime.heap, id);
-                        return Ok(position
-                            .map(|position| match key {
-                                vars::X => position.x,
-                                vars::Y => position.y,
-                                _ => position.z,
-                            })
-                            .unwrap_or(0)
-                            .into());
-                    },
-                    vars::CONTENTS => {
-                        if self
-                            .tree
-                            .roots()
-                            .area
-                            .is_some_and(|area| self.tree.is_subtype_of(object.ty, area))
-                        {
-                            self.is_cacheable = false;
-                        }
-                        let entries = object
-                            .contents
-                            .iter()
-                            .copied()
-                            .map(|id| (GenericValue::Object(id), None))
-                            .collect::<Vec<_>>();
-                        return self.list(entries);
-                    },
-                    _ => {},
-                }
-
-                if let Some(value) = object.vars.get(name) {
-                    return Ok(value.clone());
-                }
-
-                let object_type = object.ty;
-                let declaration = self.tree.var_declaration(object_type, name);
-                let shared = declaration.and_then(|(_, variable)| variable.shared).map(Static::Var);
-
-                if let Some(shared) = shared
-                    && let Some(value) = self.runtime.heap.static_value(shared)
-                {
-                    return Ok(value.clone());
-                }
-
-                let initializer = declaration.and_then(|(owner, _)| self.module.index.initializer(owner.id, name));
-                let declaration = declaration.map(|(_, variable)| variable);
-                if let Some(initializer) = initializer {
-                    let value = self.call(initializer, Some(id), Vec::new())?;
-                    self.store_var(id, name.clone(), shared, value.clone())?;
-                    return Ok(value);
-                }
-
-                let value = declaration.map(|variable| variable.value.clone());
-                let value = match value {
-                    // `var/list/overlays = null` in the prelude, which BYOND never leaves null
-                    None | Some(Value::Null)
-                        if matches!(key, vars::OVERLAYS | vars::UNDERLAYS | vars::VIS_CONTENTS) =>
-                    {
-                        self.list(Vec::new())?
-                    },
-                    Some(Value::Unevaluated) => {
-                        return Err(self.fault(FaultKind::Unsupported(format!(
-                            "the initializer of {key} was not compiled"
-                        ))));
-                    },
-                    Some(value) => self.constant(&value)?,
-                    None if key == vars::TAG => GenericValue::Null,
-                    None => return Err(self.fault(FaultKind::MissingVariable(key.into()))),
-                };
-
-                if matches!(value, GenericValue::List(_)) || shared.is_some() {
-                    self.store_var(id, name.clone(), shared, value.clone())?;
-                }
-
-                Ok(value)
+            GenericValue::Path(path) => self.read_type_field(path, name),
+            GenericValue::Object(id) => match self.read_builtin_field(id, name)? {
+                Some(value) => Ok(value),
+                None => self.read_stored_field(id, name),
             },
             GenericValue::Null => Err(self.fault(FaultKind::Null(format!("read null.{key}")))),
             _ => Err(self.fault(FaultKind::InvalidReference)),
         }
+    }
+
+    fn read_world_field(&mut self, name: &Identifier) -> Result<GenericValue> {
+        let key = name.as_str();
+
+        Ok(match key {
+            "time" | "timeofday" | "tick_usage" => 0.0.into(),
+            "tick_lag" => 1.0.into(),
+            "maxx" => (self.runtime.world.size[0] as f32).into(),
+            "maxy" => (self.runtime.world.size[1] as f32).into(),
+            "maxz" => (self.runtime.world.size[2] as f32).into(),
+            vars::LOG => GenericValue::Null,
+            vars::CONTENTS => {
+                self.is_cacheable = false;
+                let values = self
+                    .runtime
+                    .heap
+                    .objects()
+                    .filter(|(_, object)| object.instance.is_some())
+                    .map(|(id, _)| (GenericValue::Object(id), None))
+                    .collect::<Vec<_>>();
+                self.list(values)?
+            },
+            vars::TYPE => self.type_path(self.world_type()),
+            _ => {
+                let world = self
+                    .runtime
+                    .world_object
+                    .ok_or_else(|| self.fault(FaultKind::MissingVariable(format!("world.{key}"))))?;
+
+                return self.read_field(GenericValue::Object(world), name);
+            },
+        })
+    }
+
+    fn read_type_field(&mut self, path: Box<TreePath>, name: &Identifier) -> Result<GenericValue> {
+        let key = name.as_str();
+        let ty = self
+            .tree
+            .id_of(&path)
+            .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
+
+        match key {
+            vars::TYPE => {
+                return Ok(GenericValue::Path(path));
+            },
+            vars::PARENT_TYPE => {
+                return Ok(self.parent_path(ty));
+            },
+            _ => {},
+        }
+
+        if let Some(initializer) = self.module.index.inherited_initializer(self.tree, ty, name) {
+            self.reserve(1)?;
+            let dummy = self
+                .runtime
+                .heap
+                .alloc_object(Object::new(ty))
+                .map_err(|kind| self.fault(kind))?;
+            return self.call(initializer, Some(dummy), Vec::new());
+        }
+
+        let value = self
+            .tree
+            .var_inherited(ty, name)
+            .map(|variable| variable.value.clone())
+            .ok_or_else(|| self.fault(FaultKind::MissingVariable(key.into())))?;
+
+        self.constant(&value)
+    }
+
+    /// `x`, `loc`, `contents`
+    fn read_builtin_field(&mut self, id: ObjectId, name: &Identifier) -> Result<Option<GenericValue>> {
+        let key = name.as_str();
+        if matches!(key, vars::OVERLAYS | vars::UNDERLAYS) {
+            self.appearance_reads.insert(id);
+        }
+
+        if key == vars::VARS {
+            return self.read_vars(id).map(Some);
+        }
+
+        if let Some(origin) = self.origin
+            && let Some(object) = self.runtime.heap.object(id)
+            && object.instance.is_some()
+        {
+            let origin_position = self.runtime.world.position(&self.runtime.heap, origin);
+            let object_position = self.runtime.world.position(&self.runtime.heap, id);
+            if let (Some(origin), Some(object)) = (origin_position, object_position) {
+                if origin.z != object.z || origin.x.abs_diff(object.x) > 1 || origin.y.abs_diff(object.y) > 1 {
+                    self.is_cacheable = false;
+                }
+            } else if !self
+                .tree
+                .roots()
+                .area
+                .is_some_and(|area| self.tree.is_subtype_of(object.ty, area))
+            {
+                self.is_cacheable = false;
+            }
+        }
+
+        let object = self
+            .runtime
+            .heap
+            .object(id)
+            .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
+
+        match key {
+            vars::APPEARANCE => {
+                let vars = object.vars.clone();
+                // the appearance of a `/mutable_appearance` is a plain one
+                let ty = match self.is_mutable_appearance(object.ty) {
+                    true => self.required_type(IntrinsicType::Image)?,
+                    false => object.ty,
+                };
+                self.reserve(vars.len() + 1)?;
+                let mut copy = Object::new(ty);
+                copy.vars = vars;
+                return self
+                    .runtime
+                    .heap
+                    .alloc_object(copy)
+                    .map(|copy| Some(GenericValue::Object(copy)))
+                    .map_err(|kind| self.fault(kind));
+            },
+            vars::TYPE => return Ok(Some(self.type_path(Some(object.ty)))),
+            vars::PARENT_TYPE => return Ok(Some(self.parent_path(object.ty))),
+            vars::LOC => return Ok(Some(object.loc.map(GenericValue::Object).unwrap_or_default())),
+            vars::X | vars::Y | vars::Z if self.is_atom_or_image(object.ty) => {
+                self.position_sensitive = true;
+                let position = self.runtime.world.position(&self.runtime.heap, id);
+                let axis = position
+                    .map(|position| match key {
+                        vars::X => position.x,
+                        vars::Y => position.y,
+                        _ => position.z,
+                    })
+                    .unwrap_or(0);
+
+                return Ok(Some(axis.into()));
+            },
+            vars::CONTENTS => {
+                if self
+                    .tree
+                    .roots()
+                    .area
+                    .is_some_and(|area| self.tree.is_subtype_of(object.ty, area))
+                {
+                    self.is_cacheable = false;
+                }
+                let entries = object
+                    .contents
+                    .iter()
+                    .copied()
+                    .map(|id| (GenericValue::Object(id), None))
+                    .collect::<Vec<_>>();
+                return self.list(entries).map(Some);
+            },
+            _ => {},
+        }
+
+        Ok(None)
+    }
+
+    /// The initializer of a var can read another var, so this stays on the stack and has to be small
+    fn read_stored_field(&mut self, id: ObjectId, name: &Identifier) -> Result<GenericValue> {
+        let key = name.as_str();
+        let object = self
+            .runtime
+            .heap
+            .object(id)
+            .ok_or_else(|| self.fault(FaultKind::InvalidReference))?;
+        if let Some(value) = object.vars.get(name) {
+            return Ok(value.clone());
+        }
+
+        let object_type = object.ty;
+        let declaration = self.tree.var_declaration(object_type, name);
+        let shared = declaration.and_then(|(_, variable)| variable.shared).map(Static::Var);
+
+        if let Some(shared) = shared
+            && let Some(value) = self.runtime.heap.static_value(shared)
+        {
+            return Ok(value.clone());
+        }
+
+        let initializer = declaration.and_then(|(owner, _)| self.module.index.initializer(owner.id, name));
+        let declaration = declaration.map(|(_, variable)| variable);
+        if let Some(initializer) = initializer {
+            let value = self.call(initializer, Some(id), Vec::new())?;
+            self.store_var(id, name.clone(), shared, value.clone())?;
+            return Ok(value);
+        }
+
+        let value = declaration.map(|variable| variable.value.clone());
+        let value = match value {
+            // `var/list/overlays = null` in the prelude, which BYOND never leaves null
+            None | Some(Value::Null) if matches!(key, vars::OVERLAYS | vars::UNDERLAYS | vars::VIS_CONTENTS) => {
+                self.list(Vec::new())?
+            },
+            Some(Value::Unevaluated) => {
+                return Err(self.fault(FaultKind::Unsupported(format!(
+                    "the initializer of {key} was not compiled"
+                ))));
+            },
+            Some(value) => self.constant(&value)?,
+            None if key == vars::TAG => GenericValue::Null,
+            None => return Err(self.fault(FaultKind::MissingVariable(key.into()))),
+        };
+
+        if matches!(value, GenericValue::List(_)) || shared.is_some() {
+            self.store_var(id, name.clone(), shared, value.clone())?;
+        }
+
+        Ok(value)
     }
 
     fn type_path(&self, ty: Option<TypeId>) -> GenericValue {
@@ -2533,7 +2703,7 @@ impl Evaluator<'_> {
 
         match fold_number(op.into(), left, right) {
             Some(value) => Ok(value.into()),
-            None => Err(self.fault(FaultKind::InvalidOperation("division by zero".into()))),
+            None => Err(self.fault(FaultKind::InvalidOperation("Division by zero".into()))),
         }
     }
 
@@ -2846,16 +3016,33 @@ impl Evaluator<'_> {
             return self.list(Vec::new());
         };
 
-        let size = size.num().unwrap_or_default() as usize;
-        self.reserve(size)?;
-        let mut entries = vec![(GenericValue::Null, None); size];
-        if !inner.is_empty() {
-            for (item, _) in &mut entries {
-                *item = self.new_list(inner)?;
+        let root = self.blank_list(size)?;
+        let mut lists = vec![root];
+        for size in inner {
+            let mut items = Vec::new();
+            for list in lists {
+                for index in 0..self.list_len(list) {
+                    let item = self.blank_list(size)?;
+                    self.list_mut(list)?.entries[index].0 = GenericValue::List(item);
+                    items.push(item);
+                }
             }
+
+            lists = items;
         }
 
-        self.list(entries)
+        Ok(GenericValue::List(root))
+    }
+
+    fn blank_list(&mut self, size: &GenericValue) -> Result<ListId> {
+        let size = size.num().unwrap_or_default() as usize;
+        self.reserve(size)?;
+        let entries = vec![(GenericValue::Null, None); size];
+        let GenericValue::List(list) = self.list(entries)? else {
+            return Err(self.fault(FaultKind::InvalidReference));
+        };
+
+        Ok(list)
     }
 
     fn is_alist_type(&self, ty: &GenericValue) -> bool {
@@ -2988,9 +3175,9 @@ impl Evaluator<'_> {
 
     /// Leaves the caught value for `CatchValue`, or returns a fault that `catch` can't handle
     fn catch(&mut self, fault: Fault) -> Result<()> {
-        let caught = match fault.kind {
-            FaultKind::External(_) => self.throw_exception(fault.kind.to_string()),
-            _ => fault,
+        let caught = match fault.kind.exception_name() {
+            Some(name) => self.throw_exception(name),
+            None => fault,
         };
 
         match caught.kind {
@@ -3043,8 +3230,21 @@ impl Evaluator<'_> {
 
     pub(crate) fn construct_object(
         &mut self, ty: TypeId, overrides: Vec<(Identifier, GenericValue)>,
-        mut args: Vec<(Option<Identifier>, GenericValue)>,
+        args: Vec<(Option<Identifier>, GenericValue)>,
     ) -> Result<GenericValue> {
+        let (id, args) = self.place_object(ty, overrides, args)?;
+        if let Some(proc) = self.find_proc(ty, &"New".into()) {
+            self.call_function_for_proc(proc, Src::Object(id), None, args)?;
+        }
+
+        Ok(GenericValue::Object(id))
+    }
+
+    /// Everything that happens before `New()`
+    fn place_object(
+        &mut self, ty: TypeId, overrides: Vec<(Identifier, GenericValue)>,
+        mut args: Vec<(Option<Identifier>, GenericValue)>,
+    ) -> Result<(ObjectId, Arguments)> {
         let is_turf = self
             .tree
             .roots()
@@ -3104,10 +3304,6 @@ impl Evaluator<'_> {
                 .map_err(|kind| self.fault(kind))?;
         }
 
-        if let Some(proc) = self.find_proc(ty, &"New".into()) {
-            self.call_function_for_proc(proc, Src::Object(id), None, args)?;
-        }
-
-        Ok(GenericValue::Object(id))
+        Ok((id, args))
     }
 }

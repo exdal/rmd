@@ -34,12 +34,15 @@ struct Block {
 }
 
 /// `"aa" = (/turf/open/floor/plating,/area/space)`
+const MAX_VALUE_DEPTH: usize = 128;
+
 pub struct MapParser<'a> {
     source: &'a str,
     offset: usize,
     line: usize,
     line_offset: usize,
     key_length: usize,
+    value_depth: usize,
     errors: Vec<MapError>,
 }
 
@@ -54,6 +57,7 @@ impl<'a> MapParser<'a> {
             line: 0,
             line_offset: 0,
             key_length: 0,
+            value_depth: 0,
             errors: Vec::new(),
         }
     }
@@ -335,8 +339,20 @@ impl<'a> MapParser<'a> {
         Ok(prefab)
     }
 
-    /// `null`, `4`, `"text"`, `/obj/item`, `list(...)`, `newlist(...)`
     fn parse_value(&mut self) -> MapResult<Value> {
+        if self.value_depth >= MAX_VALUE_DEPTH {
+            return Err(self.error(MapErrorKind::NestingLimit));
+        }
+
+        self.value_depth += 1;
+        let value = self.parse_value_inner();
+        self.value_depth -= 1;
+
+        value
+    }
+
+    /// `null`, `4`, `"text"`, `/obj/item`, `list(...)`, `newlist(...)`
+    fn parse_value_inner(&mut self) -> MapResult<Value> {
         match self.peek() {
             Some(b'"') => Ok(Value::Text(self.scan_quoted(b'"')?.to_string())),
             Some(b'\'') => Ok(Value::Resource(self.scan_quoted(b'\'')?.to_string())),
@@ -892,6 +908,18 @@ mod tests {
         assert!(parse_value("\"unterminated").is_err());
         assert!(parse_value("list(1,)").is_err());
         assert!(parse_value("").is_err());
+    }
+
+    #[test]
+    fn values_nested_too_deeply_are_an_error() {
+        let nested = |open: &str, depth: usize| format!("{}1{}", open.repeat(depth), ")".repeat(depth));
+        for open in ["list(", "("] {
+            assert!(parse_value(&nested(open, 120)).is_ok());
+            assert!(matches!(
+                parse_value(&nested(open, 5000)),
+                Err(error) if matches!(error.kind, MapErrorKind::NestingLimit)
+            ));
+        }
     }
 
     #[test]

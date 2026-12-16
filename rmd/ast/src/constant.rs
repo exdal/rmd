@@ -27,7 +27,19 @@ pub fn fold(ast: &AST, expr_id: ExpressionId) -> Value {
             _ => Value::Unevaluated,
         },
 
-        Expression::Binary { op, lhs_expr, rhs_expr } => fold_binary(*op, fold(ast, *lhs_expr), fold(ast, *rhs_expr)),
+        // `1 + 2 + 3 + ...` nests on the left, however long it is
+        Expression::Binary { .. } => {
+            let mut first = expr_id;
+            let mut rest = Vec::new();
+            while let Some(Expression::Binary { op, lhs_expr, rhs_expr }) = ast.get_expr(first) {
+                rest.push((*op, *rhs_expr));
+                first = *lhs_expr;
+            }
+
+            rest.into_iter()
+                .rev()
+                .fold(fold(ast, first), |lhs, (op, rhs)| fold_binary(op, lhs, fold(ast, rhs)))
+        },
 
         Expression::List(args) => Value::List(
             args.iter()

@@ -10,6 +10,7 @@ pub enum ParseErrorKind {
     UnexpectedIndent,
     InvalidVarModifier(String),
     ExpressionLimit,
+    NestingLimit,
 }
 
 impl std::fmt::Display for ParseErrorKind {
@@ -23,6 +24,7 @@ impl std::fmt::Display for ParseErrorKind {
             Self::UnexpectedIndent => write!(f, "unexpected indent"),
             Self::InvalidVarModifier(s) => write!(f, "invalid var modifier '{s}'"),
             Self::ExpressionLimit => write!(f, "too many expressions in one file"),
+            Self::NestingLimit => write!(f, "code is nested too deeply"),
         }
     }
 }
@@ -44,6 +46,13 @@ impl ParseError {
     pub fn expression_limit(location: Location) -> Self {
         Self {
             kind: ParseErrorKind::ExpressionLimit,
+            location,
+        }
+    }
+
+    pub fn nesting_limit(location: Location) -> Self {
+        Self {
+            kind: ParseErrorKind::NestingLimit,
             location,
         }
     }
