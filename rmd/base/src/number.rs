@@ -1,3 +1,6 @@
+/// BYOND's bit operators work on 24 bits, so `~0` is 16777215
+pub const BIT_MASK: u32 = 0x00ff_ffff;
+
 pub fn f32(result: f32, operands: &[f32]) -> f32 {
     let is_fresh_nan = result.is_nan() && !operands.iter().any(|operand| operand.is_nan());
     if is_fresh_nan {

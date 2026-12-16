@@ -391,18 +391,9 @@ impl Evaluator<'_> {
     ) -> Result<Option<GenericValue>> {
         use Binary::*;
 
-        let (vector, other) = match (self.vector(left), self.vector(right)) {
-            (Some(vector), other) => (vector, other),
-            (None, Some(_)) => return self.vector_on_the_right(op, left, right),
-            (None, None) => return Ok(None),
+        let Some(vector) = self.vector(left) else {
+            return Ok(None);
         };
-        // BYOND doesn't compare these, it gives back the left side
-        if matches!(op, CompLess | CompLessEq | CompGreater | CompGreaterEq | CompThreeWay)
-            && right.num().is_none()
-            && right.text().is_none()
-        {
-            return Ok(Some(left.clone()));
-        }
 
         let (op, other) = match right {
             GenericValue::List(id) if !self.is_alist(*id) => {
@@ -416,7 +407,7 @@ impl Evaluator<'_> {
 
                 (op, Some(Vector { xyz, len: vector.len }))
             },
-            _ => (op, other),
+            right => (op, self.vector(right)),
         };
 
         let result = match (op, other, self.matrix(right)) {
@@ -430,24 +421,6 @@ impl Evaluator<'_> {
         let target = if is_compound { left.object() } else { None };
 
         self.store_vector(target, result).map(Some)
-    }
-
-    /// Next to a number a vector on the right counts as 0
-    fn vector_on_the_right(
-        &mut self, op: Binary, left: &GenericValue, right: &GenericValue,
-    ) -> Result<Option<GenericValue>> {
-        use Binary::*;
-
-        let is_number = matches!(left, GenericValue::Null | GenericValue::Num(_));
-        match op {
-            CompLess | CompLessEq | CompGreater | CompGreaterEq | CompThreeWay => Ok(Some(left.clone())),
-            BitOr | BitXor if *left == GenericValue::Null => Ok(Some(right.clone())),
-            BitAnd | Div if *left == GenericValue::Null => Ok(Some(0.0.into())),
-            Mul | Mod | FloatMod | Pow | ShiftLeft | ShiftRight if is_number => {
-                self.binary(op, left.clone(), 0.0.into()).map(Some)
-            },
-            _ => Ok(None),
-        }
     }
 
     fn vector_fault(&self, message: &str) -> crate::Fault {

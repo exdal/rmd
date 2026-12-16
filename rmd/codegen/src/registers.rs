@@ -805,7 +805,6 @@ mod tests {
 
     // ; constants
     //  %3 = constant 0
-    // %13 = constant 1
     //
     //  %0 = function /::count vars=2
     //  %1 =   function_parameter #0
@@ -814,32 +813,24 @@ mod tests {
     //  %7 =     branch %4
     //
     //  %4 =   label
-    //  %8 =     phi [%3 from block %2] [%14 from block %5]
+    //  %8 =     phi [%3 from block %2] [%13 from block %5]
     // %10 =     binary comp_less %8 %1
     // %11 =     loop_merge merge=%6 continue=%4
     // %12 =     conditional_branch %10 %5 %6
     //
     //  %5 =   label
-    // %14 =     binary add %8 %13
-    // %15 =     branch %4
+    // %13 =     unary post_increment %8
+    // %14 =     branch %4
     //
     //  %6 =   label
-    // %16 =     return %8
+    // %15 =     return %8
     #[test]
     fn successors_follow_the_loop() {
         let module = lower(fixture!("programs/counting_loop.dm"));
         let (scratch, blocks) = analyzed(&module);
         let entry = scratch.block_index[&module.procs[0].body];
         let header = block_with(&module, &scratch, &blocks, |node| matches!(node, IrNode::Phi { .. }));
-        let body = block_with(&module, &scratch, &blocks, |node| {
-            matches!(
-                node,
-                IrNode::Binary {
-                    op: ir::BinaryOp::Add,
-                    ..
-                }
-            )
-        });
+        let body = block_with(&module, &scratch, &blocks, |node| matches!(node, IrNode::Unary { .. }));
         let exit = block_with(&module, &scratch, &blocks, |node| matches!(node, IrNode::Return(_)));
         let successors = |block: BlockIndex| scratch.successors[block.0 as usize].clone();
 
@@ -854,7 +845,6 @@ mod tests {
 
     // ; constants
     //  %3 = constant 0
-    // %13 = constant 1
     //
     //  %0 = function /::count vars=2
     //  %1 =   function_parameter #0
@@ -863,36 +853,27 @@ mod tests {
     //  %7 =     branch %4
     //
     //  %4 =   label
-    //  %8 =     phi [%3 from block %2] [%14 from block %5]
+    //  %8 =     phi [%3 from block %2] [%13 from block %5]
     // %10 =     binary comp_less %8 %1
     // %11 =     loop_merge merge=%6 continue=%4
     // %12 =     conditional_branch %10 %5 %6
     //
     //  %5 =   label
-    // %14 =     binary add %8 %13
-    // %15 =     branch %4
+    // %13 =     unary post_increment %8
+    // %14 =     branch %4
     //
     //  %6 =   label
-    // %16 =     return %8
+    // %15 =     return %8
     #[test]
     fn loop_values_stay_live_around_the_back_edge() {
         let module = lower(fixture!("programs/counting_loop.dm"));
         let (scratch, blocks) = analyzed(&module);
         let n = module.procs[0].parameters[0];
         let i = value_with(&module, &scratch, |node| matches!(node, IrNode::Phi { .. }));
-        let next = sum_of(&module, &scratch, i);
+        let next = value_with(&module, &scratch, |node| matches!(node, IrNode::Unary { .. }));
         let entry = scratch.block_index[&module.procs[0].body].index();
         let header = block_with(&module, &scratch, &blocks, |node| matches!(node, IrNode::Phi { .. })).index();
-        let body = block_with(&module, &scratch, &blocks, |node| {
-            matches!(
-                node,
-                IrNode::Binary {
-                    op: ir::BinaryOp::Add,
-                    ..
-                }
-            )
-        })
-        .index();
+        let body = block_with(&module, &scratch, &blocks, |node| matches!(node, IrNode::Unary { .. })).index();
         let exit = block_with(&module, &scratch, &blocks, |node| matches!(node, IrNode::Return(_))).index();
 
         assert_eq!(live(&scratch, &scratch.live_in[entry]), [n]);

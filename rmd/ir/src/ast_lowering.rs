@@ -1254,17 +1254,8 @@ impl<'a> IrModuleBuilder<'a> {
 
     fn increment(&mut self, op: UnaryOp, target: ExpressionId) -> IrNodeId {
         let old = self.lower_expr(target);
-        let one = self.intern_constant(Value::Num(1.0));
-        let binary_op = match op {
-            UnaryOp::PreIncrement | UnaryOp::PostIncrement => BinaryOp::Add,
-            UnaryOp::PreDecrement | UnaryOp::PostDecrement => BinaryOp::Sub,
-            _ => return old,
-        };
-        let new = self.emit_instr(IrNode::Binary {
-            op: binary_op,
-            lhs: old,
-            rhs: one,
-        });
+        // not `old + 1`, which appends to a list
+        let new = self.emit_instr(IrNode::Unary { op, operand: old });
         self.store(target, new);
 
         match op {
@@ -2991,7 +2982,10 @@ mod tests {
         assert!(operands.iter().any(|operand| {
             matches!(
                 module.node(operand.value),
-                Some(IrNode::Binary { op: BinaryOp::Add, .. })
+                Some(IrNode::Unary {
+                    op: UnaryOp::PostIncrement,
+                    ..
+                })
             )
         }));
     }

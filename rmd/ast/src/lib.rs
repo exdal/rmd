@@ -515,6 +515,23 @@ pub enum BinaryOp {
     In,
 }
 
+fn integer(value: f32) -> u32 {
+    const LIMIT: f32 = 2_147_483_648.0;
+
+    if value > LIMIT {
+        i32::MAX as u32
+    } else if value < -LIMIT {
+        -i32::MAX as u32
+    } else {
+        value as i64 as u32
+    }
+}
+
+/// `x >>= n` also shifts in the bits that `x >> n` drops first
+pub fn shift_right_in_place(value: f32, count: f32) -> f32 {
+    (integer(value).wrapping_shr(count as u32) & number::BIT_MASK) as f32
+}
+
 pub fn fold_number(op: BinaryOp, lhs: f32, rhs: f32) -> Option<f32> {
     use BinaryOp::*;
 
@@ -524,6 +541,7 @@ pub fn fold_number(op: BinaryOp, lhs: f32, rhs: f32) -> Option<f32> {
 
     let boolean = |value: bool| if value { 1.0 } else { 0.0 };
     let float = |result: f32| number::f32(result, &[lhs, rhs]);
+    let bits = |value: u32| (value & number::BIT_MASK) as f32;
 
     Some(match op {
         Add => float(lhs + rhs),
@@ -539,11 +557,11 @@ pub fn fold_number(op: BinaryOp, lhs: f32, rhs: f32) -> Option<f32> {
         },
         FloatMod => float(lhs % rhs),
         Pow => float(lhs.powf(rhs)),
-        BitAnd => ((lhs as u32) & (rhs as u32)) as f32,
-        BitOr => ((lhs as u32) | (rhs as u32)) as f32,
-        BitXor => ((lhs as u32) ^ (rhs as u32)) as f32,
-        ShiftLeft => ((lhs as u32).checked_shl(rhs as u32).unwrap_or(0) & 0x00ff_ffff) as f32,
-        ShiftRight => (lhs as u32).checked_shr(rhs as u32).unwrap_or(0) as f32,
+        BitAnd => bits(integer(lhs) & integer(rhs)),
+        BitOr => bits(integer(lhs) | integer(rhs)),
+        BitXor => bits(integer(lhs) ^ integer(rhs)),
+        ShiftLeft => bits(integer(lhs).wrapping_shl(rhs as u32)),
+        ShiftRight => bits((integer(lhs) & number::BIT_MASK).wrapping_shr(rhs as u32)),
         CompLess => boolean(lhs < rhs),
         CompLessEq => boolean(lhs <= rhs),
         CompGreater => boolean(lhs > rhs),
@@ -564,8 +582,10 @@ pub fn fold_number(op: BinaryOp, lhs: f32, rhs: f32) -> Option<f32> {
 pub fn fold_unary_number(op: UnaryOp, value: f32) -> Option<f32> {
     match op {
         UnaryOp::Neg => Some(-value),
-        UnaryOp::BitNot => Some(((!(value as u32)) & 0x00ff_ffff) as f32),
-        _ => None,
+        UnaryOp::BitNot => Some((!integer(value) & number::BIT_MASK) as f32),
+        UnaryOp::PreIncrement | UnaryOp::PostIncrement => fold_number(BinaryOp::Add, value, 1.0),
+        UnaryOp::PreDecrement | UnaryOp::PostDecrement => fold_number(BinaryOp::Sub, value, 1.0),
+        UnaryOp::Not | UnaryOp::Reference | UnaryOp::Dereference => None,
     }
 }
 
@@ -577,7 +597,7 @@ pub fn parse(tokens: &[(lexer::token::Token<'_>, Location)]) -> ParseResult<AST>
 
 #[cfg(test)]
 mod tests {
-    use super::{BinaryOp, UnaryOp, fold_number, fold_unary_number};
+    use super::{BinaryOp, UnaryOp, fold_number, fold_unary_number, shift_right_in_place};
 
     #[test]
     fn folds_arithmetic() {
@@ -603,19 +623,30 @@ mod tests {
     }
 
     #[test]
-    fn bitwise_ops_cast_through_u32() {
+    fn bitwise_ops_use_24_bits() {
         assert_eq!(fold_number(BinaryOp::BitAnd, 12.0, 10.0), Some(8.0));
         assert_eq!(fold_number(BinaryOp::BitOr, 12.0, 10.0), Some(14.0));
         assert_eq!(fold_number(BinaryOp::BitXor, 12.0, 10.0), Some(6.0));
+        assert_eq!(fold_number(BinaryOp::BitAnd, -1.0, 7.0), Some(7.0));
+        assert_eq!(fold_number(BinaryOp::BitOr, -5.7, 8.0), Some(16_777_211.0));
+        assert_eq!(fold_number(BinaryOp::BitOr, 16_777_220.0, 8.0), Some(12.0));
+        assert_eq!(fold_number(BinaryOp::BitXor, 2_147_483_648.0, 3.0), Some(3.0));
+        assert_eq!(fold_number(BinaryOp::BitXor, f32::INFINITY, 3.0), Some(16_777_212.0));
+        assert_eq!(fold_number(BinaryOp::BitOr, f32::NEG_INFINITY, 8.0), Some(9.0));
     }
 
     #[test]
-    fn shifts_mask_left_and_zero_out_of_range() {
+    fn shifts_wrap_the_count_at_32() {
         assert_eq!(fold_number(BinaryOp::ShiftLeft, 1.0, 4.0), Some(16.0));
         assert_eq!(fold_number(BinaryOp::ShiftLeft, 1.0, 24.0), Some(0.0));
-        assert_eq!(fold_number(BinaryOp::ShiftLeft, 1.0, 32.0), Some(0.0));
+        assert_eq!(fold_number(BinaryOp::ShiftLeft, 1.0, 33.0), Some(2.0));
+        assert_eq!(fold_number(BinaryOp::ShiftLeft, -1.0, 1.0), Some(16_777_214.0));
+        assert_eq!(fold_number(BinaryOp::ShiftLeft, 5.0, -1.0), Some(5.0));
         assert_eq!(fold_number(BinaryOp::ShiftRight, 256.0, 4.0), Some(16.0));
-        assert_eq!(fold_number(BinaryOp::ShiftRight, 256.0, 32.0), Some(0.0));
+        assert_eq!(fold_number(BinaryOp::ShiftRight, 256.0, 32.0), Some(256.0));
+        assert_eq!(fold_number(BinaryOp::ShiftRight, -1.0, 1.0), Some(8_388_607.0));
+        assert_eq!(shift_right_in_place(-1.0, 3.0), 16_777_215.0);
+        assert_eq!(shift_right_in_place(16_777_216.0, 3.0), 2_097_152.0);
     }
 
     #[test]
@@ -651,6 +682,9 @@ mod tests {
         assert_eq!(fold_unary_number(UnaryOp::Neg, 2.0), Some(-2.0));
         assert_eq!(fold_unary_number(UnaryOp::BitNot, 0.0), Some(16_777_215.0));
         assert_eq!(fold_unary_number(UnaryOp::BitNot, 1.0), Some(16_777_214.0));
+        assert_eq!(fold_unary_number(UnaryOp::BitNot, -5.7), Some(4.0));
+        assert_eq!(fold_unary_number(UnaryOp::PostIncrement, 1.5), Some(2.5));
+        assert_eq!(fold_unary_number(UnaryOp::PreDecrement, 0.0), Some(-1.0));
         assert_eq!(fold_unary_number(UnaryOp::Not, 1.0), None);
     }
 }

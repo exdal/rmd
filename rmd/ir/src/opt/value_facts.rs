@@ -1,4 +1,7 @@
-use base::types::{IrNodeId, Value};
+use base::{
+    number,
+    types::{IrNodeId, Value},
+};
 use std::collections::VecDeque;
 
 use super::Adjacency;
@@ -110,7 +113,7 @@ fn constant_kind(value: &Value) -> ValueKinds {
     } else if !value.is_sign_negative()
         && value.is_finite()
         && value.fract() == 0.0
-        && (0.0..=16_777_215.0).contains(value)
+        && (0.0..=number::BIT_MASK as f32).contains(value)
     {
         ValueKinds::U24
     } else {

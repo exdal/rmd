@@ -4181,7 +4181,7 @@ fn list_operators_count_copies() {
     for name in ["null_or_in_place", "null_xor_in_place"] {
         assert_eq!(
             fault(&tree, &module, name),
-            FaultKind::InvalidOperation("type mismatch: null and a list".into()),
+            FaultKind::InvalidOperation("expected number".into()),
             "{name}"
         );
     }
@@ -5318,6 +5318,68 @@ fn vectors_match_byond() {
         "bad_lerp",
     ];
     for name in faults {
+        assert!(run_text_proc(source, name).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn unary_operators_match_byond() {
+    let source = fixture!("programs/unary_operators_match_byond.dm");
+    let expected = [
+        ("of_vector", " 16777215 vector(1,2) 1 -1 -1"),
+        ("of_datum", "0 16777215 box 1 -1 -1"),
+        ("of_list", "0 16777215 list 2 1 -1 -1"),
+        ("of_text", "0 16777215 5 1 -1 -1"),
+        ("of_path", "0 16777215 /datum/box 1 -1 -1"),
+        ("of_null", "0 16777215 null 1 -1 -1"),
+        ("of_number", "-5.7 16777210 5.7 6.7 4.7 4.7"),
+        ("of_negative", "5.7 4 -5.7 -4.7 -6.7 -6.7"),
+        ("fields_and_items", "vector(1,2) 1 1 -1 vector(1,2)"),
+        (
+            "bits",
+            "255 16777215 16777212 16777214 8388607 0;251 16777211 16777208 16777206 8388605 4;4 12 7 8 2 16777211;255 16777215 16777212 16777214 8388607 0;1 9 2 2 0 16777214;",
+        ),
+        ("shift_counts", "0 0;5 16777215;10 8388607;5 16777215;"),
+        ("shifts_in_place", "16777215 2097152 10"),
+    ];
+    for (name, text) in expected {
+        assert_eq!(run_text_proc(source, name).expect(name), text, "{name}");
+    }
+}
+
+#[test]
+fn mixed_operators_match_byond() {
+    let source = fixture!("programs/mixed_operators_match_byond.dm");
+    let expected = [
+        ("six_first", "0 1 6 6;0 1 6 6;0 1 6 6;0 1 6 6;0 1 6 6;0 1 6 6;"),
+        ("null_first", "0 1 0 0;0 1 0 0;0 1 0 0;0 1 0 0;0 1 0 0;0 1 0 0;"),
+        (
+            "null_bits",
+            "5.7 5.7 0 0;abc abc 0 0;(1,2,3,4,5,6) (1,2,3,4,5,6) 0 0;list 1 list 1 0 0;/datum/thing /datum/thing 0 0;null null 0 0;5.7 5.7",
+        ),
+        ("compared", "6 list 1 null abc;1 1 -1 1 1"),
+        (
+            "matrix_with_null",
+            "(1,2,3,4,5,6) (1,2,3,4,5,6) (2,2,3,4,6,6) (0,2,3,4,4,6) (0,0,0,0,0,0)",
+        ),
+        ("matrix_in_place", "(4,6,8,10,12,14) 1 (2,3,4,5,6,7)"),
+        (
+            "transform_copies",
+            "(2,0,0,0,2,0) (6,0,0,0,6,0) (12,0,0,0,12,0) (1,2,3,4,5,6) (1,0,0,0,1,0)",
+        ),
+    ];
+    for (name, text) in expected {
+        assert_eq!(run_text_proc(source, name).expect(name), text, "{name}");
+    }
+
+    for name in [
+        "bad_matrix_divide",
+        "bad_null_divide",
+        "bad_null_or",
+        "bad_divide",
+        "bad_compare",
+        "bad_file_compare",
+    ] {
         assert!(run_text_proc(source, name).is_err(), "{name}");
     }
 }
