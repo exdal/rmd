@@ -5,6 +5,7 @@ use dear_imgui_rs::Ui;
 use super::{SCREENSHOT_KEYS, ScreenshotRequest, StartupPanelFocus, UiState, menu::MenuActions};
 use crate::{
     document::panel::{SAVE_MAP_POPUP, SaveDialog},
+    environment::panel::LoadNotice,
     search::panel::SimilarMatchKind,
     session::Session,
     settings::{OpenPanels, Panel, Settings, keybind::KeybindAction},
@@ -116,8 +117,8 @@ impl UiState {
         menu.close_map |= is_map_keys_enabled && settings.keybindings.get(KeybindAction::CloseMap).is_pressed(ui);
         if menu.save_all {
             let outcome = session.save_all();
-            if let Some(error) = outcome.error {
-                self.open_error = Some(error);
+            if let Some((path, error)) = outcome.error {
+                self.load_notice = Some(LoadNotice::failed("Saving", &path, error));
             } else if let Some(id) = outcome.needs_path {
                 session.set_active_document(id);
                 menu.open_save_dialog = true;

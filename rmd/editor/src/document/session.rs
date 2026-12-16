@@ -24,7 +24,7 @@ pub struct AutoSaveOutcome {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SaveAllOutcome {
     pub needs_path: Option<DocumentId>,
-    pub error: Option<String>,
+    pub error: Option<(PathBuf, String)>,
 }
 
 impl Session {
@@ -406,14 +406,13 @@ impl Session {
                 continue;
             };
 
-            if document.path.is_none() || document.needs_initial_save() {
+            let Some(path) = document.path.clone().filter(|_| !document.needs_initial_save()) else {
                 outcome.needs_path.get_or_insert(id);
                 continue;
-            }
+            };
 
-            let title = document.title();
             if let Err(error) = self.save_document(id) {
-                outcome.error.get_or_insert_with(|| format!("{title}: {error}"));
+                outcome.error.get_or_insert_with(|| (path, error.to_string()));
             }
         }
 

@@ -257,6 +257,7 @@ pub struct UiState {
     pub(crate) tile_fill: Option<TileFillPaths>,
     pub(crate) save_dialog: Option<SaveDialog>,
     pub(crate) close_queue: VecDeque<DocumentId>,
+    pub(crate) close_error: Option<String>,
     pub(crate) close_focus: Option<CloseFocus>,
     pub(crate) edit_command: Option<EditCommand>,
     pub(crate) pending_conflict_reload: Option<DocumentId>,
@@ -269,7 +270,6 @@ pub struct UiState {
     pub(crate) welcome_map_filter: String,
     pub(crate) welcome_maps_expanded: bool,
     pub(crate) welcome_map_selection: welcome_selection::MapSelection,
-    pub(crate) open_error: Option<String>,
     pub(crate) load_window: WindowKey,
     pub(crate) load_notice: Option<LoadNotice>,
     pub(crate) diagnostics: DiagnosticsState,
@@ -344,6 +344,7 @@ impl UiState {
             tile_fill: None,
             save_dialog: None,
             close_queue: VecDeque::new(),
+            close_error: None,
             close_focus: None,
             edit_command: None,
             pending_conflict_reload: None,
@@ -356,7 +357,6 @@ impl UiState {
             welcome_map_filter: String::new(),
             welcome_maps_expanded: false,
             welcome_map_selection: welcome_selection::MapSelection::default(),
-            open_error: None,
             load_window,
             load_notice: None,
             diagnostics: DiagnosticsState::default(),
@@ -387,10 +387,6 @@ impl UiState {
         let mut raised = self.demand.get();
         raised.raise(demand);
         self.demand.set(raised);
-    }
-
-    pub fn set_open_error(&mut self, error: Option<String>) {
-        self.open_error = error;
     }
 
     pub fn reset_coop_notice(&mut self) {

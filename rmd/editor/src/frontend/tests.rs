@@ -43,7 +43,6 @@ fn the_default_dock_layout_is_valid() {
     assert!(state.save_dialog.is_none());
     assert!(!state.exit_requested);
     assert!(state.show_welcome);
-    assert!(state.open_error.is_none());
     assert!(!state.keybind_preset_prompt);
 }
 
