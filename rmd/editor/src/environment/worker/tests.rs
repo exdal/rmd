@@ -64,6 +64,13 @@ fn unmerged_map_loads_from_stages_and_can_be_saved_and_staged() {
     session.apply_map(loaded);
     let id = session.state.active().unwrap();
     assert!(session.state.document(id).unwrap().is_dirty());
+    let conflicted = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(session.auto_save().error, None);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        conflicted,
+        "auto save leaves an unmerged map alone"
+    );
     assert!(session.resolve_conflict(id, &[Coord::new(1, 1, 1)], crate::git::conflict::Side::Theirs));
     session.save_map().unwrap();
     assert!(session.mark_resolved(id));

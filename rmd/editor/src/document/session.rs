@@ -17,6 +17,11 @@ use crate::{
 };
 
 #[derive(Debug, Default, PartialEq, Eq)]
+pub struct AutoSaveOutcome {
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct SaveAllOutcome {
     pub needs_path: Option<DocumentId>,
     pub error: Option<String>,
@@ -354,6 +359,43 @@ impl Session {
             .is_some_and(|document| document.path.is_some() && !document.needs_initial_save())
     }
 
+    pub fn auto_save(&mut self) -> AutoSaveOutcome {
+        let mut outcome = AutoSaveOutcome::default();
+        for id in self.state.document_ids() {
+            let Some(document) = self.state.document(id).filter(|document| document.is_dirty()) else {
+                continue;
+            };
+
+            if document.path.is_none() || document.needs_initial_save() {
+                continue;
+            }
+
+            // only a manual save may replace what something else wrote
+            if document.is_changed_on_disk() {
+                continue;
+            }
+
+            if self.git_state(id).is_some_and(|state| state.unmerged_on_disk) {
+                continue;
+            }
+
+            if document
+                .path
+                .as_deref()
+                .is_some_and(|file| self.is_coop_shared_file(file) && self.coop_shared_map_path(id).is_none())
+            {
+                continue;
+            }
+
+            let title = document.title();
+            if let Err(error) = self.save_document(id) {
+                outcome.error.get_or_insert_with(|| format!("{title}: {error}"));
+            }
+        }
+
+        outcome
+    }
+
     pub fn save_map(&mut self) -> std::io::Result<()> {
         let Some(id) = self.state.active() else {
             return Err(std::io::Error::other("no map is open"));
@@ -368,10 +410,12 @@ impl Session {
             let Some(document) = self.state.document(id).filter(|document| document.is_dirty()) else {
                 continue;
             };
+
             if document.path.is_none() || document.needs_initial_save() {
                 outcome.needs_path.get_or_insert(id);
                 continue;
             }
+
             let title = document.title();
             if let Err(error) = self.save_document(id) {
                 outcome.error.get_or_insert_with(|| format!("{title}: {error}"));

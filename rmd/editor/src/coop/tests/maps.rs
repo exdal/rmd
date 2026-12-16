@@ -252,6 +252,52 @@ fn an_out_of_date_copy_is_read_only_until_discarded() {
 }
 
 #[test]
+fn auto_save_skips_a_copy_waiting_on_the_shared_one() {
+    let (host_dir, _host, guest_dir, mut guest, local) = guest_out_of_date("auto-save-waiting");
+
+    assert_eq!(guest.auto_save().error, None);
+
+    assert!(guest.state.document(local).unwrap().is_dirty());
+    assert_eq!(width_on_disk(&guest_dir.join("_maps/a.dmm")), 1);
+
+    let _ = fs::remove_dir_all(host_dir);
+    let _ = fs::remove_dir_all(guest_dir);
+}
+
+#[test]
+fn auto_save_keeps_the_local_file_under_a_shared_map_until_a_manual_save() {
+    for leaves in [false, true] {
+        let (host_dir, mut host, guest_dir, mut guest, local) =
+            guest_out_of_date(&format!("auto-save-received-{leaves}"));
+        let file = guest_dir.join("_maps/a.dmm");
+        guest.discard_for_coop_map(local);
+        poll_until(&mut [&mut host, &mut guest], |sessions| {
+            sessions[1]
+                .state
+                .document_for_path(&file)
+                .and_then(|id| sessions[1].state.document(id))
+                .is_some_and(|document| document.map.size().x == 2)
+        });
+        if leaves {
+            guest.leave_coop();
+        }
+
+        assert_eq!(guest.auto_save().error, None);
+        assert_eq!(width_on_disk(&file), 1);
+
+        let id = guest.state.document_for_path(&file).unwrap();
+        guest.save_document(id).unwrap();
+        assert_eq!(width_on_disk(&file), 2);
+        guest.state.document_mut(id).unwrap().mark_unsaved();
+        guest.auto_save();
+        assert!(!guest.state.document(id).unwrap().is_dirty());
+
+        let _ = fs::remove_dir_all(host_dir);
+        let _ = fs::remove_dir_all(guest_dir);
+    }
+}
+
+#[test]
 fn leaving_keeps_an_out_of_date_copy() {
     let (host_dir, mut host, guest_dir, mut guest, local) = guest_out_of_date("leave");
     guest.leave_coop();
