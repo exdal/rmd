@@ -1,7 +1,9 @@
 use base::path::TreePath;
 use std::collections::{HashMap, HashSet};
 
-use dear_imgui_rs::{ListClipper, StyleColor, TableFlags, TableSizingPolicy, Ui, WindowKey, WindowKeyError};
+use dear_imgui_rs::{
+    ListClipper, PopupContextFlags, StyleColor, TableFlags, TableSizingPolicy, Ui, WindowKey, WindowKeyError,
+};
 use objtree::{ObjectTree, TypeId};
 use ui::{
     icons::materialdesignicons::{ICON_COG, ICON_EYE, ICON_EYE_OFF, ICON_FILTER},
@@ -350,6 +352,13 @@ impl ObjectTreePanel {
                             self.reveal = None;
                         }
                     });
+
+                let empty_space = PopupContextFlags::NO_OPEN_OVER_ITEMS;
+                if let Some(_popup) = ui.begin_popup_context_window_with_flags(None, empty_space)
+                    && ui.menu_item("Collapse all")
+                {
+                    output.collapse_all = true;
+                }
 
                 if output.collapse_all {
                     ui.with_current_state_storage(|mut storage| storage.clear());
