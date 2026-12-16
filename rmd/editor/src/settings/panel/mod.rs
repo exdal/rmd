@@ -1,4 +1,4 @@
-use dear_imgui_rs::{Condition, Ui, WindowFlags, WindowKey, WindowKeyError};
+use dear_imgui_rs::{Condition, SliderFlags, Ui, WindowFlags, WindowKey, WindowKeyError};
 use ui::{
     theme::Themes,
     widgets::{center_next_window, dpi, focus_window_on_hover},
@@ -8,7 +8,7 @@ use crate::{
     frontend::{ProfileReload, dialog::draw_keybind_preset_dialog},
     session::Session,
     settings::{
-        ObjectTreeFilterOptions, ObjectTreeSearchOptions, Settings,
+        AUTO_SAVE_MINUTES, ObjectTreeFilterOptions, ObjectTreeSearchOptions, Settings,
         keybind::{KeyBindings, KeybindAction},
     },
 };
@@ -283,6 +283,18 @@ fn draw_general_settings(ui: &Ui, settings: &mut Settings) {
     draw_section_heading(ui, "Saving");
     ui.checkbox("Sanitize variables", &mut settings.sanitize_vars_on_save);
     ui.set_item_tooltip("Leave out variables whose value matches the type's default when writing the map file");
+    ui.checkbox("Auto save", &mut settings.auto_save);
+    {
+        let _disabled = ui.begin_disabled_with_cond(!settings.auto_save);
+        ui.set_next_item_width(180.0 * dpi(ui));
+        ui.slider_config(
+            "Auto save interval (minutes)",
+            *AUTO_SAVE_MINUTES.start(),
+            *AUTO_SAVE_MINUTES.end(),
+        )
+        .flags(SliderFlags::ALWAYS_CLAMP)
+        .build(&mut settings.auto_save_minutes);
+    }
 
     ui.separator();
     draw_section_heading(ui, "Windows");

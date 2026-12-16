@@ -62,6 +62,8 @@ fn defaults_preserve_existing_editor_behavior() {
             blame_depth: 500,
             check_for_updates: true,
             sanitize_vars_on_save: false,
+            auto_save: false,
+            auto_save_minutes: 5,
             pinned_vars: Vec::new(),
             pinned_types: Vec::new(),
             coop: CoopSettings::default(),
@@ -333,6 +335,16 @@ fn minimum_light_brightness_is_clamped_when_settings_load() {
 }
 
 #[test]
+fn auto_save_interval_is_clamped_when_settings_load() {
+    for (stored, expected) in [(0, 1), (500, 60)] {
+        let stored = toml::from_str(&format!("auto_save_minutes = {stored}\n")).unwrap();
+        let loaded = SettingsLoad::from_file_result(Ok(Some(stored)));
+
+        assert_eq!(loaded.settings.auto_save_minutes, expected);
+    }
+}
+
+#[test]
 fn a_stored_font_section_loads_every_key() {
     let stored = toml::from_str(
         "[font]\npath = \"/fonts/Caskaydia.ttf\"\nsize = 20\nbrightness_percent = 120\npixel_snap = true\n",
@@ -419,6 +431,8 @@ fn settings_round_trip_through_toml() {
         blame_depth: 500,
         check_for_updates: false,
         sanitize_vars_on_save: true,
+        auto_save: true,
+        auto_save_minutes: 10,
         pinned_vars: vec![String::from("req_access")],
         pinned_types: vec![String::from("/obj/machinery")],
         coop: CoopSettings::default(),
@@ -501,6 +515,8 @@ fn frame_options_apply_and_capture_without_touching_other_settings() {
         blame_depth: 500,
         check_for_updates: true,
         sanitize_vars_on_save: false,
+        auto_save: false,
+        auto_save_minutes: 5,
         pinned_vars: Vec::new(),
         pinned_types: Vec::new(),
         coop: CoopSettings::default(),
