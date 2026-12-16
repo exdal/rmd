@@ -53,6 +53,7 @@ pub struct Builtins {
     pub step_y: Identifier,
     pub icon_size: Identifier,
     pub matrix: [Identifier; 6],
+    pub vector: [Identifier; 4],
     /// `/regex`
     pub flags: Identifier,
 }
@@ -84,6 +85,7 @@ impl Default for Builtins {
             step_y: Identifier::from(vars::STEP_Y),
             icon_size: Identifier::from(vars::ICON_SIZE),
             matrix: ["a", "b", "c", "d", "e", "f"].map(Identifier::from),
+            vector: [vars::X, vars::Y, vars::Z, vars::LEN].map(Identifier::from),
             flags: Identifier::from(vars::FLAGS),
         }
     }

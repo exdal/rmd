@@ -707,14 +707,8 @@ fn boolean(value: bool) -> Value {
 
 fn fold_unary(op: UnaryOp, operand: &Value) -> Option<Value> {
     match op {
-        UnaryOp::Neg | UnaryOp::BitNot => fold_unary_number(op, number(operand)?).map(Value::Num),
         UnaryOp::Not => Some(boolean(!operand.is_truthy())),
-        UnaryOp::PreIncrement
-        | UnaryOp::PreDecrement
-        | UnaryOp::PostIncrement
-        | UnaryOp::PostDecrement
-        | UnaryOp::Reference
-        | UnaryOp::Dereference => None,
+        _ => fold_unary_number(op, number(operand)?).map(Value::Num),
     }
 }
 
@@ -729,6 +723,8 @@ fn fold_binary(op: BinaryOp, lhs: &Value, rhs: &Value) -> Option<Value> {
         In => return None,
         // Runtime text concatenation observes the evaluator's text allocation limit.
         Add if matches!((lhs, rhs), (Value::Text(_), Value::Text(_))) => return None,
+        // `5.7 | null` keeps the fraction
+        BitOr | BitXor if matches!((lhs, rhs), (Value::Null, _) | (_, Value::Null)) => return None,
         _ => {},
     }
 
@@ -736,7 +732,7 @@ fn fold_binary(op: BinaryOp, lhs: &Value, rhs: &Value) -> Option<Value> {
         return Some(rhs.clone());
     }
 
-    if let (Some(lhs), Some(rhs)) = (lhs.as_text(), rhs.as_text()) {
+    if let (Value::Text(lhs), Value::Text(rhs)) = (lhs, rhs) {
         return Some(boolean(match op {
             CompLess => lhs < rhs,
             CompLessEq => lhs <= rhs,

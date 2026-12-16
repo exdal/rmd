@@ -126,12 +126,6 @@ impl<'a> Evaluator<'a> {
             | Intrinsic::SavefileImportText
             | Intrinsic::SavefileLock
             | Intrinsic::SavefileUnlock
-            | Intrinsic::VectorNew
-            | Intrinsic::VectorCross
-            | Intrinsic::VectorDot
-            | Intrinsic::VectorInterpolate
-            | Intrinsic::VectorNormalize
-            | Intrinsic::VectorTurn
             | Intrinsic::PixlocNew
             | Intrinsic::DmTurnIcon
             | Intrinsic::DmFlipIcon
@@ -295,8 +289,8 @@ impl<'a> Evaluator<'a> {
                 self.rgb2num(name, arg(0))
             },
             Intrinsic::Rgb2num => Err(self.fault(FaultKind::Blocked(name.into()))),
-            Intrinsic::Num2text => self.num2text(&arg(0)),
-            Intrinsic::Text2num => Ok(self.text2num(text(0))),
+            Intrinsic::Num2text => self.num2text(&arg(0), optional_arg(1), optional_arg(2)),
+            Intrinsic::Text2num => self.text2num(arg(0), optional_arg(1)),
             Intrinsic::Uppertext => self.uppertext(text(0)),
             Intrinsic::Lowertext => self.lowertext(text(0)),
             Intrinsic::Sorttext | Intrinsic::SorttextEx => self.sorttext(intrinsic, text(0), text(1)),
@@ -327,6 +321,13 @@ impl<'a> Evaluator<'a> {
             Intrinsic::CtorIcon => self.icon(self.parameter_names(function), args),
             Intrinsic::CtorSound => self.sound(named),
             Intrinsic::CtorMatrix => self.dm_matrix(args),
+            Intrinsic::CtorVector => self.vector_call(None, &args),
+            Intrinsic::VectorNew => self.vector_call(src.object(), &args),
+            Intrinsic::VectorCross
+            | Intrinsic::VectorDot
+            | Intrinsic::VectorInterpolate
+            | Intrinsic::VectorNormalize
+            | Intrinsic::VectorTurn => self.vector_proc(intrinsic, src.object(), &args),
             Intrinsic::CtorRegex => self.regex(&args),
 
             Intrinsic::Trimtext => self.trimtext(text(0)),
@@ -422,7 +423,6 @@ impl<'a> Evaluator<'a> {
             | Intrinsic::Time2text
             | Intrinsic::UrlDecode
             | Intrinsic::UrlEncode
-            | Intrinsic::CtorVector
             | Intrinsic::Viewers
             | Intrinsic::WalkAway
             | Intrinsic::WalkRand

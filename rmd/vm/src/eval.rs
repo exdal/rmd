@@ -1,4 +1,4 @@
-use ast::{fold_number, fold_unary_number};
+use ast::{fold_number, fold_unary_number, shift_right_in_place};
 use base::{
     location::SourceLine,
     path::{PathFlags, TreePath},
@@ -527,6 +527,10 @@ impl<'a> Evaluator<'a> {
     }
 
     fn embedded_text(&mut self, value: &GenericValue, is_leading: bool) -> String {
+        if let Some(vector) = self.vector(value) {
+            return vector.to_string();
+        }
+
         let ty = match value {
             GenericValue::Object(id) => self.receiver_type(Src::Object(*id)),
             GenericValue::List(id) | GenericValue::ArgList(id) => self.receiver_type(Src::List(*id)),
@@ -2095,9 +2099,17 @@ impl Evaluator<'_> {
                 _ => Err(self.fault(FaultKind::MissingVariable(format!("list.{key}")))),
             },
             GenericValue::Path(path) => self.read_type_field(path, name),
-            GenericValue::Object(id) => match self.read_builtin_field(id, name)? {
-                Some(value) => Ok(value),
-                None => self.read_stored_field(id, name),
+            GenericValue::Object(id) => {
+                let value = match self.read_builtin_field(id, name)? {
+                    Some(value) => value,
+                    None => self.read_stored_field(id, name)?,
+                };
+
+                if self.is_transform(id, key) {
+                    self.copy_transform(&value)
+                } else {
+                    Ok(value)
+                }
             },
             GenericValue::Null => Err(self.fault(FaultKind::Null(format!("read null.{key}")))),
             _ => Err(self.fault(FaultKind::InvalidReference)),
@@ -2176,6 +2188,12 @@ impl Evaluator<'_> {
     /// `x`, `loc`, `contents`
     fn read_builtin_field(&mut self, id: ObjectId, name: &Identifier) -> Result<Option<GenericValue>> {
         let key = name.as_str();
+        if key == vars::SIZE
+            && let Some(vector) = self.vector(&GenericValue::Object(id))
+        {
+            return Ok(Some(vector.size().into()));
+        }
+
         if matches!(key, vars::OVERLAYS | vars::UNDERLAYS) {
             self.appearance_reads.insert(id);
         }
@@ -2405,8 +2423,22 @@ impl Evaluator<'_> {
             .is_some_and(|root| self.tree.is_subtype_of(ty, root))
     }
 
+    fn is_transform(&self, id: ObjectId, key: &str) -> bool {
+        key == vars::TRANSFORM
+            && self
+                .runtime
+                .heap
+                .object(id)
+                .is_some_and(|object| self.is_atom_or_image(object.ty))
+    }
+
     pub fn write_field(&mut self, object: GenericValue, name: Identifier, value: GenericValue) -> Result<()> {
         let key = name.as_str();
+        let value = match object {
+            GenericValue::Object(id) if self.is_transform(id, key) => self.copy_transform(&value)?,
+            _ => value,
+        };
+
         match object {
             GenericValue::Global => {
                 let global = self.runtime.global.map(GenericValue::Object).unwrap_or_default();
@@ -2438,6 +2470,12 @@ impl Evaluator<'_> {
                 list.reindex();
 
                 Ok(())
+            },
+            GenericValue::Object(id)
+                if matches!(key, vars::X | vars::Y | vars::Z | vars::LEN | vars::SIZE)
+                    && self.vector(&object).is_some() =>
+            {
+                self.write_vector_field(id, key, &value)
             },
             GenericValue::Object(id) if key == vars::APPEARANCE => {
                 let sides = [Some(id), value.object()].map(|side| {
@@ -2581,6 +2619,16 @@ impl Evaluator<'_> {
                     key => Ok(list.get(&key)),
                 }
             },
+            GenericValue::Object(_)
+                if let Some(vector) = self.vector(&object)
+                    && let GenericValue::Num(number) = key =>
+            {
+                vector
+                    .components()
+                    .get((number as usize).wrapping_sub(1))
+                    .map(|component| (*component).into())
+                    .ok_or_else(|| self.out_of_bounds())
+            },
             GenericValue::Text(text) => {
                 let index = self.number(&key)? as usize;
                 Ok(text::char_at(&text, index.wrapping_sub(1), Unit::Bytes)
@@ -2611,21 +2659,22 @@ impl Evaluator<'_> {
             return self.store_matrix(None, inverted);
         }
 
-        Ok(match op {
-            Unary::Neg | Unary::BitNot => {
-                let number = self.number(&value)?;
-                let folded = fold_unary_number(op.into(), number);
-                folded
-                    .map(Into::into)
-                    .ok_or_else(|| self.fault(FaultKind::Unsupported(format!("{op:?}"))))?
-            },
-            Unary::Not => (!value.truthy()).into(),
-            Unary::PreIncrement | Unary::PostIncrement => (self.number(&value)? + 1.0).into(),
-            Unary::PreDecrement | Unary::PostDecrement => (self.number(&value)? - 1.0).into(),
-            Unary::Reference | Unary::Dereference => {
-                return Err(self.fault(FaultKind::Unsupported(format!("{op:?}"))));
-            },
-        })
+        if op == Unary::Neg
+            && let Some(vector) = self.vector(&value)
+        {
+            return self.store_vector(None, vector.map(|component| -component));
+        }
+
+        if op == Unary::Not {
+            return Ok((!value.truthy()).into());
+        }
+
+        // BYOND reads anything that isn't a number as 0
+        let number = value.num().unwrap_or_default();
+
+        fold_unary_number(op.into(), number)
+            .map(Into::into)
+            .ok_or_else(|| self.fault(FaultKind::Unsupported(format!("{op:?}"))))
     }
 
     pub fn binary(&mut self, op: Binary, left: GenericValue, right: GenericValue) -> Result<GenericValue> {
@@ -2637,6 +2686,14 @@ impl Evaluator<'_> {
             CompNotEquiv => return Ok((!self.equivalent(&left, &right)).into()),
             LogicalAnd => return Ok(if left.truthy() { right } else { left }),
             LogicalOr => return Ok(if left.truthy() { left } else { right }),
+            CompLess | CompLessEq | CompGreater | CompGreaterEq | CompThreeWay => {
+                return self.ordering(op, left, right);
+            },
+            // `null + L` is that same list, not a copy
+            Add | BitOr | BitXor if left == GenericValue::Null => return Ok(right),
+            BitAnd | Div if left == GenericValue::Null => return Ok(0.0.into()),
+            // `5.7 | null` keeps the fraction
+            BitOr | BitXor if right == GenericValue::Null && matches!(left, GenericValue::Num(_)) => return Ok(left),
             In => {
                 let entries = self.iter_values(right)?;
                 return Ok(entries.iter().any(|(value, _)| *value == left).into());
@@ -2652,17 +2709,12 @@ impl Evaluator<'_> {
             _ => {},
         }
 
-        if let Some(value) = self.matrix_binary(op, &left, &right)? {
+        if let Some(value) = self.vector_binary(op, &left, &right, false)? {
             return Ok(value);
         }
 
-        if left == GenericValue::Null {
-            // `null + L` is that same list, not a copy
-            match (op, &right) {
-                (Add, _) | (BitOr | BitXor, GenericValue::List(_)) => return Ok(right),
-                (BitAnd, GenericValue::List(_)) => return Ok(0.0.into()),
-                _ => {},
-            }
+        if let Some(value) = self.matrix_binary(op, &left, &right, false)? {
+            return Ok(value);
         }
 
         if matches!(left, GenericValue::Text(_)) && right == GenericValue::Null && op == Add {
@@ -2689,22 +2741,36 @@ impl Evaluator<'_> {
             };
         }
 
-        if let (Some(left), Some(right)) = (left.text(), right.text()) {
-            return Ok(match op {
-                CompLess => (left < right).into(),
-                CompLessEq => (left <= right).into(),
-                CompGreater => (left > right).into(),
-                CompGreaterEq => (left >= right).into(),
-                _ => return Err(self.fault(FaultKind::InvalidOperation("text operator".into()))),
-            });
-        }
         let left = self.number(&left)?;
-        let right = self.number(&right)?;
+        let right = match op {
+            // `2 * V` and `2 * L` are 0
+            Mul | Pow | ShiftLeft | ShiftRight => right.num().unwrap_or_default(),
+            _ => self.number(&right)?,
+        };
 
-        match fold_number(op.into(), left, right) {
-            Some(value) => Ok(value.into()),
-            None => Err(self.fault(FaultKind::InvalidOperation("Division by zero".into()))),
-        }
+        self.arithmetic(op, left, right)
+    }
+
+    fn arithmetic(&self, op: Binary, left: f32, right: f32) -> Result<GenericValue> {
+        fold_number(op.into(), left, right)
+            .map(Into::into)
+            .ok_or_else(|| self.fault(FaultKind::InvalidOperation("Division by zero".into())))
+    }
+
+    /// `A < B` gives back `A` when `B` is neither a number nor a text
+    fn ordering(&self, op: Binary, left: GenericValue, right: GenericValue) -> Result<GenericValue> {
+        let texts = match (&left, &right) {
+            (GenericValue::Text(left), GenericValue::Text(right)) => Some((left.as_ref(), right.as_ref())),
+            (GenericValue::Null, GenericValue::Text(right)) => Some(("", right.as_ref())),
+            (_, GenericValue::Null | GenericValue::Num(_) | GenericValue::Text(_)) => None,
+            _ => return Ok(left),
+        };
+        let (left, right) = match texts {
+            Some((left, right)) => (f32::from(left.cmp(right) as i8), 0.0),
+            None => (self.number(&left)?, self.number(&right)?),
+        };
+
+        self.arithmetic(op, left, right)
     }
 
     /// `L += x` changes `L` itself, so every alias of it sees the change
@@ -2712,12 +2778,24 @@ impl Evaluator<'_> {
         &mut self, op: Binary, left: GenericValue, right: GenericValue,
     ) -> Result<GenericValue> {
         let GenericValue::List(id) = left else {
-            // unlike `x = x | L`, `x |= L` needs `x` to be a list
-            if left == GenericValue::Null
-                && matches!(right, GenericValue::List(_))
-                && matches!(op, Binary::BitOr | Binary::BitXor)
+            // unlike `null | L`, `x |= L` needs `x` to be a list
+            let left = match op {
+                Binary::BitOr | Binary::BitXor | Binary::Div if left == GenericValue::Null => 0.0.into(),
+                _ => left,
+            };
+
+            if let Some(value) = self.vector_binary(op, &left, &right, true)? {
+                return Ok(value);
+            }
+
+            if let Some(value) = self.matrix_binary(op, &left, &right, true)? {
+                return Ok(value);
+            }
+
+            if op == Binary::ShiftRight
+                && let (Some(value), Some(count)) = (left.num(), right.num())
             {
-                return Err(self.fault(FaultKind::InvalidOperation("type mismatch: null and a list".into())));
+                return Ok(shift_right_in_place(value, count).into());
             }
 
             return self.binary(op, left, right);
@@ -2756,7 +2834,7 @@ impl Evaluator<'_> {
         // `L ^ "a"` removes the first "a" where `L ^ list("a")` removes the last
         if op == Binary::BitXor
             && !matches!(right, GenericValue::List(_) | GenericValue::ArgList(_))
-            && let Some(index) = entries.iter().position(|(key, _)| *key == right)
+            && let Some(index) = entries.iter().position(|(key, _)| self.is_found(key, &right))
         {
             remove_range(entries, index..index + 1);
         } else {
@@ -2790,6 +2868,10 @@ impl Evaluator<'_> {
             return true;
         }
 
+        if let (Some(left), Some(right)) = (self.vector(left), self.vector(right)) {
+            return left == right;
+        }
+
         if let (GenericValue::List(left), GenericValue::List(right)) = (left, right)
             && let (Some(left), Some(right)) = (self.runtime.heap.list(*left), self.runtime.heap.list(*right))
             && left.is_alist()
@@ -2815,6 +2897,11 @@ impl Evaluator<'_> {
                         && left_value.as_ref().unwrap_or(&GenericValue::Null)
                             == right_value.as_ref().unwrap_or(&GenericValue::Null)
                 })
+    }
+
+    /// `Find()` takes an equal vector or matrix where `in` needs the same one
+    pub(crate) fn is_found(&self, item: &GenericValue, value: &GenericValue) -> bool {
+        item == value || item.object().is_some() && self.equivalent(item, value)
     }
 
     fn equivalence_entries(&self, value: &GenericValue) -> Option<Cow<'_, [Entry]>> {

@@ -8,7 +8,10 @@ use serde::{
 
 use crate::{FaultKind, value::number_text};
 
-pub(crate) const MAX_DEPTH: usize = 64;
+const MAX_DEPTH: usize = 64;
+
+/// BYOND writes null for anything inside this many lists
+pub(crate) const MAX_ENCODED_LISTS: usize = 20;
 
 pub fn decode(source: &str, budget: usize) -> Result<Value, FaultKind> {
     if source.len() > budget {
@@ -52,8 +55,7 @@ pub(crate) fn write_string(out: &mut String, text: &str) {
             '\t' => out.push_str("\\t"),
             '\u{8}' => out.push_str("\\b"),
             '\u{c}' => out.push_str("\\f"),
-            character if character < ' ' => out.push_str(&format!("\\udc{:02x}", character as u32)),
-            character if character.is_ascii() => out.push(character),
+            ' '..='\u{7f}' => out.push(character),
             character => {
                 for unit in character.encode_utf16(&mut [0; 2]) {
                     out.push_str(&format!("\\u{unit:04x}"));

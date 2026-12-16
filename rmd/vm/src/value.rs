@@ -509,7 +509,19 @@ impl From<usize> for GenericValue {
 
 pub(crate) const MAX_EXACT_INTEGER: f32 = 16_777_216.0;
 
+// no `f32` has more significant digits than this
+const MAX_SIGNIFICANT_DIGITS: usize = 112;
+
 pub fn number_text(n: f32) -> String {
+    if n.trunc() == n && n.abs() <= MAX_EXACT_INTEGER {
+        return (n as i64).to_string();
+    }
+
+    significant_text(n, 6)
+}
+
+/// Like C's `%g`, which is what `num2text()` gives without a radix
+pub fn significant_text(n: f32, digits: usize) -> String {
     if n.is_nan() {
         return if n.is_sign_negative() { "-nan" } else { "nan" }.into();
     }
@@ -518,16 +530,13 @@ pub fn number_text(n: f32) -> String {
         return if n < 0.0 { "-inf" } else { "inf" }.into();
     }
 
-    if n.trunc() == n && n.abs() <= MAX_EXACT_INTEGER {
-        return (n as i64).to_string();
-    }
-
+    let digits = digits.clamp(1, MAX_SIGNIFICANT_DIGITS);
     let value = f64::from(n);
-    let scientific = format!("{value:.5e}");
+    let scientific = format!("{value:.*e}", digits - 1);
     let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
     let exponent = exponent.parse::<i32>().unwrap_or(0);
-    if (-4..6).contains(&exponent) {
-        let fixed = format!("{value:.*}", (5 - exponent) as usize);
+    if (-4..digits as i32).contains(&exponent) {
+        let fixed = format!("{value:.*}", (digits as i32 - 1 - exponent) as usize);
 
         return strip_zeros(&fixed).into();
     }
@@ -535,6 +544,29 @@ pub fn number_text(n: f32) -> String {
     let sign = if exponent < 0 { '-' } else { '+' };
 
     format!("{}e{sign}{:02}", strip_zeros(mantissa), exponent.abs())
+}
+
+/// The whole part of `n` in another radix, padded with zeros up to `digits`
+pub fn radix_text(n: f32, digits: usize, radix: u32) -> String {
+    // nan ends up as the largest value too
+    let mut rest = if n.abs() < u32::MAX as f32 {
+        n.abs() as u32
+    } else {
+        u32::MAX
+    };
+    // a zero without padding is only written out in these two
+    let digits = digits.clamp(usize::from(matches!(radix, 10 | 16)), 32);
+    let mut text = Vec::new();
+    while rest > 0 || text.len() < digits {
+        text.extend(char::from_digit(rest % radix, radix));
+        rest /= radix;
+    }
+
+    if n < 0.0 {
+        text.push('-');
+    }
+
+    text.iter().rev().collect()
 }
 
 fn strip_zeros(text: &str) -> &str {

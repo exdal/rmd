@@ -57,7 +57,7 @@
 	return json_encode("quote \" backslash \\ slash / tab \t newline \n unicode ç")
 
 /proc/control_byte()
-	return json_encode(ascii2text(1))
+	return json_encode(ascii2text(1) + ascii2text(27))
 
 /proc/control_characters()
 	return json_encode(ascii2text(8) + ascii2text(12) + ascii2text(13))
@@ -86,9 +86,31 @@
 /proc/round_trip()
 	var/list/original = list("name" = "q\"uote", "nested" = list(1, 2.5, "three"), "empty" = list())
 	var/list/decoded = json_decode(json_encode(original))
-	return "[decoded["name"]]|[decoded["nested"][2]]|[decoded["nested"][3]]|[length(decoded["empty"])]|[json_encode(decoded) == json_encode(original)]"
+	return "[decoded["name"]]|[decoded["nested"][2]]|[decoded["nested"][3]]|[length(decoded["empty"])]|[json_encode(decoded) == json_encode(original)]|[json_decode(json_encode(ascii2text(1))) == ascii2text(1)]"
 
 /proc/self_containing()
 	var/list/loop = list()
 	loop += list(loop)
 	return json_encode(loop)
+
+/proc/cycle_of_two()
+	var/list/first = list(1)
+	first += list(list(first, 2))
+	return json_encode(first)
+
+/proc/self_as_a_value()
+	var/list/loop = list("k" = 1)
+	loop["me"] = loop
+	return json_encode(loop)
+
+/proc/shared_twice()
+	var/list/shared = list(7)
+	return json_encode(list(shared, shared))
+
+/proc/nested_lists(count)
+	. = 0
+	for(var/i in 1 to count)
+		. = list(.)
+
+/proc/nesting()
+	return "[json_encode(nested_lists(19))]|[json_encode(nested_lists(20))]|[json_encode(nested_lists(20)) == json_encode(nested_lists(90))]"

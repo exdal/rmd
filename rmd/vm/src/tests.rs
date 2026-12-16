@@ -3186,6 +3186,32 @@ fn icon_states_answer_from_the_host_table() {
 }
 
 #[test]
+fn icon_sizes_come_as_numbers_or_a_vector() {
+    let (tree, module) = compile(fixture!("programs/icon_sizes_come_as_numbers_or_a_vector.dm"));
+    for (name, size, expected) in [
+        ("sized", [20, 48], "20 48 48 1 20 48 0 2 52"),
+        ("sized", [32, 32], "32 32 32 1 32 32 0 2 45.2548"),
+        ("empty", [32, 32], "0 0 0 1 0 0 0 2 0"),
+    ] {
+        let mut runtime = Runtime::default();
+        runtime.icons = IconStates::new([(String::from("icons/door.dmi"), Vec::new(), size)]);
+        let result = runtime
+            .run(
+                &tree,
+                &module,
+                proc(&tree, &module.index, name),
+                None,
+                None,
+                Vec::new(),
+                Limits::default(),
+            )
+            .expect("fixture should execute");
+
+        assert_eq!(result, GenericValue::from(expected), "{name} {size:?}");
+    }
+}
+
+#[test]
 fn unsupported_output_targets_are_blocked() {
     let (tree, module) = compile(fixture!("programs/unsupported_output_targets_are_blocked.dm"));
     let fault = Runtime::default()
@@ -4155,7 +4181,7 @@ fn list_operators_count_copies() {
     for name in ["null_or_in_place", "null_xor_in_place"] {
         assert_eq!(
             fault(&tree, &module, name),
-            FaultKind::InvalidOperation("type mismatch: null and a list".into()),
+            FaultKind::InvalidOperation("expected number".into()),
             "{name}"
         );
     }
@@ -5136,6 +5162,52 @@ fn numbers_interpolate_like_byond() {
 }
 
 #[test]
+fn number_text_procs_match_byond() {
+    let source = fixture!("programs/number_text_procs_match_byond.dm");
+    let expected = [
+        (
+            "default_digits",
+            "0 5.7 999999 1e+06 1.23457e+06 1.67772e+07 1e-05 -255 ",
+        ),
+        ("few_digits", "6 3e+02 2 4 0.0001 2.4e+02 0.12 0.38 1.2e+08 "),
+        (
+            "many_digits",
+            "5.69999980927 9.99999974738e-06 123456792 1000000015047466219876688855040 0.100000001490116119384765625 ",
+        ),
+        ("not_a_number", "0 0 0 3e+023e+02"),
+        (
+            "radixes",
+            "'11111111' '0377' '0255' '00ff' '0073' '-101' '-5' '-5' '-5' '-5' '' '' '0' '0' '' '00' '00' '00' '00' '00' ",
+        ),
+        (
+            "radix_limits",
+            "'11111111111111111111111111111111' '37777777777' '4294967295' 'ffffffff' '1z141z3' 00000000000000000000000000000101",
+        ),
+        (
+            "bad_radixes",
+            "bad radix, invalid radix, 5;bad radix, invalid radix, 5;bad radix, invalid radix, 5;bad radix, invalid radix, 5;bad radix, invalid radix, 5;bad radix, invalid radix, 5;",
+        ),
+        ("reads_decimal", "null 5 null 0.5 5 null -5 1 1 100 1.5 1 null "),
+        ("reads_limits", "null null null null 0 3.40282347e+38 16777216 1 "),
+        ("reads_hexadecimal", "31 -31 0 0 1.5 0.5 8 0.75 8.58993459e+09 "),
+        ("reads_values", "null -5.69999981 null null 5.699999815.69999981"),
+        (
+            "reads_radix",
+            "255 255 -16 10.5 4.2949673e+09 null null 483 -4.2949673e+09 4.2949673e+09 1295 35.5 ",
+        ),
+        ("reads_radix_exponents", "6 0.125 8 5 null 1 null 2744 438 "),
+        ("reads_radix_fractions", "7.0078125 67108864 1.078125 5 -0.5 "),
+        ("negative_zeros", "0 -0 0 -0 -0 -0 -0 0 "),
+        ("fractions", "-0.75 0 -0 0.5 "),
+        ("remainders", "647 -647 -1 1000 904 "),
+        ("passed_remainders", "647 647 -1 -1 -2 -2 -1 -1 "),
+    ];
+    for (name, text) in expected {
+        assert_eq!(run_text_proc(source, name).expect(name), text, "{name}");
+    }
+}
+
+#[test]
 fn datums_interpolate_as_their_type() {
     let source = fixture!("programs/datums_interpolate_as_their_type.dm");
 
@@ -5171,22 +5243,190 @@ fn json_encode_matches_byond() {
             "escapes",
             r#""quote \" backslash \\ slash / tab \t newline \n unicode \u00e7""#,
         ),
-        ("control_byte", r#""\udc01""#),
+        ("control_byte", r#""\u0001\u001b""#),
         ("control_characters", r#""\b\f\r""#),
         ("delete_character", "\"\u{7f}\""),
         ("surrogate_pair", r#""\ud83d\ude00""#),
-        ("pretty_object", "{\n    \"a\": 1, \n    \"b\": [\n        2\n    ]\n}"),
+        ("pretty_object", "{\n\t\"a\": 1, \n\t\"b\": [\n\t\t2\n\t]\n}"),
         ("pretty_empty", "[]"),
-        ("pretty_empty_member", "{\n    \"a\": []\n}"),
-        (
-            "pretty_array",
-            "[\n    {\n        \"a\": 1, \n        \"b\": 2\n    }, \n    3\n]",
-        ),
+        ("pretty_empty_member", "{\n\t\"a\": []\n}"),
+        ("pretty_array", "[\n\t{\n\t\t\"a\": 1, \n\t\t\"b\": 2\n\t}, \n\t3\n]"),
         ("strict_flag_is_ignored", "[1]"),
-        ("round_trip", "q\"uote|2.5|three|0|1"),
+        ("round_trip", "q\"uote|2.5|three|0|1|1"),
+        ("self_containing", "[null]"),
+        ("cycle_of_two", "[1,[null,2]]"),
+        ("self_as_a_value", r#"{"k":1,"me":null}"#),
+        ("shared_twice", "[[7],[7]]"),
+        (
+            "nesting",
+            "[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]|[[[[[[[[[[[[[[[[[[[[null]]]]]]]]]]]]]]]]]]]]|1",
+        ),
     ];
     for (name, json) in expected {
         assert_eq!(run_text_proc(source, name).expect(name), json, "{name}");
+    }
+}
+
+#[test]
+fn vectors_match_byond() {
+    let source = fixture!("programs/vectors_match_byond.dm");
+    let expected = [
+        (
+            "from_numbers",
+            "vector(1,2) vector(1,2,3) vector(0,1) vector(1,2,0) vector(4,5)",
+        ),
+        (
+            "from_text",
+            "vector(1,2) vector(1,2,3) vector(1,-0.5) vector(1000,2) vector(0,10,2)",
+        ),
+        (
+            "from_lists_and_vectors",
+            "vector(1,2) vector(1,0,3) vector(1,2) vector(9,2)",
+        ),
+        ("fields", "3 4 0 2 5 2 3 3 /vector"),
+        ("writes", "vector(0,5,7) vector(0,5,0)"),
+        ("sizes", "vector(6,8) vector(-3,-4) vector(0,0) 0 inf"),
+        (
+            "as_text",
+            r#"vector(0.333333,1e+10) vector(0,1e-07) {"a":"vector(1,2)"} vector(inf,1e+30)"#,
+        ),
+        ("types", "1 1 0 0 0 2 0 1"),
+        ("indexes", "4 5 6 4"),
+        ("loops", "9 0"),
+        ("aliases", "vector(10,7,2) vector(9,6,2) 1"),
+        ("passed", "vector(14,16) vector(3.5,4) vector(0,1)"),
+        ("static_lists", "vector(50,-7) vector(3,-7) 4"),
+        ("type_vars", "vector(6,3) vector(1,2)"),
+        ("equality", "1 0 1 0 0 1"),
+        ("in_lists", "1 0 2 0 vector(3,4);vector(5,6);vector(1,2) null 1"),
+        (
+            "sums",
+            "vector(4,6,5) vector(-2,-2,-5) vector(0,0,3) vector(2,4,3) vector(-1,2,-3)",
+        ),
+        (
+            "products",
+            "vector(2,4) vector(3,8) vector(3,8,0) vector(0,0) vector(3,8) 0",
+        ),
+        (
+            "quotients",
+            "vector(0.5,1) vector(0.25,0.25) vector(0.25,0.25,0) vector(2,8)",
+        ),
+        ("remainders", "vector(2,-1) vector(2,-3) vector(2.5,-1) vector(1.5,-1)"),
+        (
+            "matrices",
+            "vector(8,20,3) vector(0.666667,-1.33333,3) vector(8,16) 4 18 1 1.5",
+        ),
+        ("dot_and_cross", "32 11 vector(-3,6,-3) vector(0,0,-2)"),
+        (
+            "interpolation",
+            "vector(2,4,4.5) vector(5,10) vector(0.3,0.7) vector(2,4) vector(1,2)",
+        ),
+        (
+            "normalizing",
+            "vector(0.6,0.8) 1 vector(0,0) vector(0.285714,0.428571,0.857143)",
+        ),
+        (
+            "turning",
+            "vector(2,-1) vector(1.86603,1.23205) vector(0,1,0) vector(1.64198,1.51964,2.9991) vector(-2,1) vector(0,-1,0) vector(1.10805,2.5875,2.46517)",
+        ),
+        ("limits", "vector(1,4) vector(3,5,0) vector(1,9) null vector(2,4) null"),
+        (
+            "rounding",
+            "vector(1,-2) vector(2,-1) vector(20,25) vector(1,-2) vector(2,-1) vector(1,-1) vector(0.5,-0.25) vector(1,-1)",
+        ),
+        ("angles", "45 180 vector(1,0) vector(0,0) 0"),
+        ("tangents", "inf -inf -inf inf 0 1 1.73205 "),
+    ];
+    for (name, text) in expected {
+        assert_eq!(run_text_proc(source, name).expect(name), text, "{name}");
+    }
+
+    let faults = [
+        "bad_count",
+        "bad_list",
+        "bad_text",
+        "bad_component",
+        "bad_new",
+        "bad_index",
+        "bad_index_write",
+        "bad_z",
+        "bad_len",
+        "bad_sum",
+        "bad_null_sum",
+        "bad_quotient",
+        "bad_dividend",
+        "bad_shift",
+        "bad_power",
+        "bad_comparison",
+        "bad_min",
+        "bad_dot",
+        "bad_turn",
+        "bad_lerp",
+    ];
+    for name in faults {
+        assert!(run_text_proc(source, name).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn unary_operators_match_byond() {
+    let source = fixture!("programs/unary_operators_match_byond.dm");
+    let expected = [
+        ("of_vector", " 16777215 vector(1,2) 1 -1 -1"),
+        ("of_datum", "0 16777215 box 1 -1 -1"),
+        ("of_list", "0 16777215 list 2 1 -1 -1"),
+        ("of_text", "0 16777215 5 1 -1 -1"),
+        ("of_path", "0 16777215 /datum/box 1 -1 -1"),
+        ("of_null", "0 16777215 null 1 -1 -1"),
+        ("of_number", "-5.7 16777210 5.7 6.7 4.7 4.7"),
+        ("of_negative", "5.7 4 -5.7 -4.7 -6.7 -6.7"),
+        ("fields_and_items", "vector(1,2) 1 1 -1 vector(1,2)"),
+        (
+            "bits",
+            "255 16777215 16777212 16777214 8388607 0;251 16777211 16777208 16777206 8388605 4;4 12 7 8 2 16777211;255 16777215 16777212 16777214 8388607 0;1 9 2 2 0 16777214;",
+        ),
+        ("shift_counts", "0 0;5 16777215;10 8388607;5 16777215;"),
+        ("shifts_in_place", "16777215 2097152 10"),
+    ];
+    for (name, text) in expected {
+        assert_eq!(run_text_proc(source, name).expect(name), text, "{name}");
+    }
+}
+
+#[test]
+fn mixed_operators_match_byond() {
+    let source = fixture!("programs/mixed_operators_match_byond.dm");
+    let expected = [
+        ("six_first", "0 1 6 6;0 1 6 6;0 1 6 6;0 1 6 6;0 1 6 6;0 1 6 6;"),
+        ("null_first", "0 1 0 0;0 1 0 0;0 1 0 0;0 1 0 0;0 1 0 0;0 1 0 0;"),
+        (
+            "null_bits",
+            "5.7 5.7 0 0;abc abc 0 0;(1,2,3,4,5,6) (1,2,3,4,5,6) 0 0;list 1 list 1 0 0;/datum/thing /datum/thing 0 0;null null 0 0;5.7 5.7",
+        ),
+        ("compared", "6 list 1 null abc;1 1 -1 1 1"),
+        (
+            "matrix_with_null",
+            "(1,2,3,4,5,6) (1,2,3,4,5,6) (2,2,3,4,6,6) (0,2,3,4,4,6) (0,0,0,0,0,0)",
+        ),
+        ("matrix_in_place", "(4,6,8,10,12,14) 1 (2,3,4,5,6,7)"),
+        (
+            "transform_copies",
+            "(2,0,0,0,2,0) (6,0,0,0,6,0) (12,0,0,0,12,0) (1,2,3,4,5,6) (1,0,0,0,1,0)",
+        ),
+    ];
+    for (name, text) in expected {
+        assert_eq!(run_text_proc(source, name).expect(name), text, "{name}");
+    }
+
+    for name in [
+        "bad_matrix_divide",
+        "bad_null_divide",
+        "bad_null_or",
+        "bad_divide",
+        "bad_compare",
+        "bad_file_compare",
+    ] {
+        assert!(run_text_proc(source, name).is_err(), "{name}");
     }
 }
 
@@ -5260,13 +5500,6 @@ fn atoms_interpolate_as_their_name() {
     for (name, text) in expected {
         assert_eq!(run_text_proc(source, name).expect(name), text, "{name}");
     }
-}
-
-#[test]
-fn json_encode_faults_past_the_depth_limit() {
-    let fault = run_text_proc(fixture!("programs/json_encode_matches_byond.dm"), "self_containing")
-        .expect_err("a list holding itself");
-    assert_eq!(fault.kind, FaultKind::Memory);
 }
 
 fn bake_with_a_turf_under_a_probe(profile: &str) -> (ObjectTree, Bake) {

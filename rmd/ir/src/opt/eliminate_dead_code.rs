@@ -82,7 +82,13 @@ fn is_removable_when_unused(node: &IrNode, facts: &ValueFacts) -> bool {
     match node {
         IrNode::Phi { .. } | IrNode::Noop => true,
         IrNode::Unary {
-            op: UnaryOp::Neg | UnaryOp::BitNot,
+            op:
+                UnaryOp::Neg
+                | UnaryOp::BitNot
+                | UnaryOp::PreIncrement
+                | UnaryOp::PreDecrement
+                | UnaryOp::PostIncrement
+                | UnaryOp::PostDecrement,
             operand,
         } if facts.is_number(*operand) => true,
         node => node.effect() == SideEffect::Pure,

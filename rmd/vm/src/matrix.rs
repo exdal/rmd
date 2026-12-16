@@ -1,3 +1,4 @@
+use base::number;
 use codegen::opcode::Binary;
 use objtree::ObjectTree;
 
@@ -5,6 +6,7 @@ use crate::{
     FaultKind, GenericValue, IntrinsicType,
     eval::Evaluator,
     heap::{Heap, ObjectId},
+    value::ListData,
 };
 
 type Result<T> = std::result::Result<T, crate::Fault>;
@@ -43,7 +45,7 @@ impl Matrix {
 
     /// `Turn()` is clockwise
     pub fn turn(degrees: f32) -> Self {
-        let (sin, cos) = degrees.to_radians().sin_cos();
+        let (sin, cos) = number::sin_cos(degrees);
 
         Self([cos, sin, 0.0, -sin, cos, 0.0])
     }
@@ -70,14 +72,12 @@ impl Matrix {
             return None;
         }
 
-        Some(Self([
-            e / determinant,
-            -b / determinant,
-            (b * f - c * e) / determinant,
-            -d / determinant,
-            a / determinant,
-            (c * d - a * f) / determinant,
-        ]))
+        // dividing by the determinant rounds differently from BYOND
+        let factor = 1.0 / determinant;
+
+        Some(Self(
+            [e, -b, b * f - c * e, -d, a, c * d - a * f].map(|value| value * factor),
+        ))
     }
 
     fn zip(self, other: Self, op: impl Fn(f32, f32) -> f32) -> Self {
@@ -252,15 +252,40 @@ impl Evaluator<'_> {
         self.store_matrix(target, result)
     }
 
+    /// BYOND copies the matrix when `transform` is read or set
+    pub(crate) fn copy_transform(&mut self, value: &GenericValue) -> Result<GenericValue> {
+        let matrix = match value {
+            GenericValue::List(id) => {
+                let entries = self.runtime.heap.list(*id).map(ListData::ordered).unwrap_or_default();
+                let numbers = entries.iter().map(|(value, _)| value.num()).collect::<Option<Vec<_>>>();
+
+                numbers.and_then(|numbers| numbers.try_into().ok()).map(Matrix)
+            },
+            value => self.matrix(value),
+        };
+
+        self.store_matrix(None, matrix.unwrap_or_default())
+    }
+
+    /// Anything that isn't a number scales by 0
+    fn scale_factors(&self, value: &GenericValue) -> [f32; 2] {
+        match self.vector(value) {
+            Some(vector) => [vector.components()[0], vector.components()[1]],
+            None => [value.num().unwrap_or_default(); 2],
+        }
+    }
+
+    /// `M *= x` and the like change the matrix itself, so every alias of it sees the change
     pub(crate) fn matrix_binary(
-        &mut self, op: Binary, left: &GenericValue, right: &GenericValue,
+        &mut self, op: Binary, left: &GenericValue, right: &GenericValue, is_compound: bool,
     ) -> Result<Option<GenericValue>> {
-        let (matrix, other) = match (self.matrix(left), self.matrix(right)) {
-            (Some(left), Some(right)) => (left, Ok(right)),
-            (Some(left), None) => (left, Err(right)),
-            // `2 * M`
-            (None, Some(right)) if op == Binary::Mul => (right, Err(left)),
-            _ => return Ok(None),
+        let Some(matrix) = self.matrix(left) else {
+            return Ok(None);
+        };
+
+        let other = match right {
+            GenericValue::Null => Ok(Matrix::IDENTITY),
+            right => self.matrix(right).ok_or(right),
         };
 
         let invalid = |this: &Self| this.fault(FaultKind::InvalidOperation("matrix operator".into()));
@@ -270,20 +295,24 @@ impl Evaluator<'_> {
             (Binary::Add, Ok(other)) => matrix.zip(other, |left, right| left + right),
             (Binary::Sub, Ok(other)) => matrix.zip(other, |left, right| left - right),
             (Binary::Mul, Err(factor)) => {
-                let factor = self.number(factor)?;
-                matrix.then(Matrix::scale(factor, factor))
+                let [x, y] = self.scale_factors(factor);
+                matrix.then(Matrix::scale(x, y))
             },
-            (Binary::Div, Err(divisor)) => {
-                let divisor = self.number(divisor)?;
-                if divisor == 0.0 {
+            // BYOND has no `M /= V`
+            (Binary::Div, Err(divisor)) if !is_compound || divisor.num().is_some() => {
+                let [x, y] = self.scale_factors(divisor);
+                if x == 0.0 || y == 0.0 {
                     return Err(invalid(self));
                 }
-                matrix.then(Matrix::scale(1.0 / divisor, 1.0 / divisor))
+
+                matrix.then(Matrix::scale(1.0 / x, 1.0 / y))
             },
             _ => return Err(invalid(self)),
         };
 
-        self.store_matrix(None, result).map(Some)
+        let target = if is_compound { left.object() } else { None };
+
+        self.store_matrix(target, result).map(Some)
     }
 }
 

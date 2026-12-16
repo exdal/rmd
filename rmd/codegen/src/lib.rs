@@ -1920,10 +1920,10 @@ mod tests {
     // fn0 = function /::count params=1 registers=4 address=0x00000000
     //   0x00000000 move_imm r1, 0
     //   0x00000007 binary r2, comp_less r1, r0
-    //   0x0000000f jump_if_false 0x00000025, r2
-    //   0x00000016 binary_i r1, add r1, 1
-    //   0x00000020 jump 0x00000007
-    //   0x00000025 return_value r1
+    //   0x0000000f jump_if_false 0x00000021, r2
+    //   0x00000016 unary r1, post_increment r1
+    //   0x0000001c jump 0x00000007
+    //   0x00000021 return_value r1
     #[test]
     fn a_loop_counter_is_updated_in_its_own_register() {
         let module = generate(&lower(fixture!("programs/counting_loop.dm"))).expect("generate");
@@ -1933,7 +1933,7 @@ mod tests {
         let counter = returned.strip_prefix("return_value ").expect("returned register");
 
         assert!(
-            output.contains(&format!("binary_i {counter}, add {counter}, 1\n")),
+            output.contains(&format!("unary {counter}, post_increment {counter}\n")),
             "{output}"
         );
         assert!(output.contains(&format!("move_imm {counter}, 0\n")), "{output}");

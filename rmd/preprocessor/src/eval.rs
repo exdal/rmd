@@ -1,4 +1,4 @@
-use base::location::Location;
+use base::{location::Location, number};
 
 use lexer::token::Token;
 
@@ -41,9 +41,6 @@ pub fn evaluate(tokens: &[(Token<'_>, Location)], context: &Context<'_>) -> (Opt
 
     (value, parser.complaints)
 }
-
-/// BYOND:tm: holds 24 bits for the "integers" so `~0` is 16777215 and not -1_u32
-const BIT_WIDTH_MASK: i32 = 0xFF_FFFF;
 
 fn to_int(value: f32) -> i32 {
     value as i32
@@ -317,7 +314,7 @@ impl<'a> Parser<'a, '_> {
         if self.check(Token::BitNot) {
             let value = self.unary()?;
 
-            return Some(from_int(!to_int(value) & BIT_WIDTH_MASK));
+            return Some(from_int(!to_int(value) & number::BIT_MASK as i32));
         }
 
         self.sign()
