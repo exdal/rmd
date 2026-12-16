@@ -233,7 +233,7 @@ impl<'a> Evaluator<'a> {
                     .get(start.min(end)..end)
                     .unwrap_or_default()
                     .iter()
-                    .position(|(v, _)| *v == value)
+                    .position(|(v, _)| self.is_found(v, &value))
                     .map(|i| i + start + 1)
                     .unwrap_or(0)
                     .into());

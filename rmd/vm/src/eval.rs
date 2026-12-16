@@ -527,6 +527,10 @@ impl<'a> Evaluator<'a> {
     }
 
     fn embedded_text(&mut self, value: &GenericValue, is_leading: bool) -> String {
+        if let Some(vector) = self.vector(value) {
+            return vector.to_string();
+        }
+
         let ty = match value {
             GenericValue::Object(id) => self.receiver_type(Src::Object(*id)),
             GenericValue::List(id) | GenericValue::ArgList(id) => self.receiver_type(Src::List(*id)),
@@ -2176,6 +2180,12 @@ impl Evaluator<'_> {
     /// `x`, `loc`, `contents`
     fn read_builtin_field(&mut self, id: ObjectId, name: &Identifier) -> Result<Option<GenericValue>> {
         let key = name.as_str();
+        if key == vars::SIZE
+            && let Some(vector) = self.vector(&GenericValue::Object(id))
+        {
+            return Ok(Some(vector.size().into()));
+        }
+
         if matches!(key, vars::OVERLAYS | vars::UNDERLAYS) {
             self.appearance_reads.insert(id);
         }
@@ -2439,6 +2449,12 @@ impl Evaluator<'_> {
 
                 Ok(())
             },
+            GenericValue::Object(id)
+                if matches!(key, vars::X | vars::Y | vars::Z | vars::LEN | vars::SIZE)
+                    && self.vector(&object).is_some() =>
+            {
+                self.write_vector_field(id, key, &value)
+            },
             GenericValue::Object(id) if key == vars::APPEARANCE => {
                 let sides = [Some(id), value.object()].map(|side| {
                     side.and_then(|side| self.runtime.heap.object(side))
@@ -2581,6 +2597,16 @@ impl Evaluator<'_> {
                     key => Ok(list.get(&key)),
                 }
             },
+            GenericValue::Object(_)
+                if let Some(vector) = self.vector(&object)
+                    && let GenericValue::Num(number) = key =>
+            {
+                vector
+                    .components()
+                    .get((number as usize).wrapping_sub(1))
+                    .map(|component| (*component).into())
+                    .ok_or_else(|| self.out_of_bounds())
+            },
             GenericValue::Text(text) => {
                 let index = self.number(&key)? as usize;
                 Ok(text::char_at(&text, index.wrapping_sub(1), Unit::Bytes)
@@ -2609,6 +2635,12 @@ impl Evaluator<'_> {
                 .ok_or_else(|| self.fault(FaultKind::InvalidOperation("singular matrix".into())))?;
 
             return self.store_matrix(None, inverted);
+        }
+
+        if op == Unary::Neg
+            && let Some(vector) = self.vector(&value)
+        {
+            return self.store_vector(None, vector.map(|component| -component));
         }
 
         Ok(match op {
@@ -2650,6 +2682,10 @@ impl Evaluator<'_> {
                 return self.text(left + &right);
             },
             _ => {},
+        }
+
+        if let Some(value) = self.vector_binary(op, &left, &right, false)? {
+            return Ok(value);
         }
 
         if let Some(value) = self.matrix_binary(op, &left, &right)? {
@@ -2714,10 +2750,14 @@ impl Evaluator<'_> {
         let GenericValue::List(id) = left else {
             // unlike `x = x | L`, `x |= L` needs `x` to be a list
             if left == GenericValue::Null
-                && matches!(right, GenericValue::List(_))
+                && (matches!(right, GenericValue::List(_)) || self.vector(&right).is_some())
                 && matches!(op, Binary::BitOr | Binary::BitXor)
             {
                 return Err(self.fault(FaultKind::InvalidOperation("type mismatch: null and a list".into())));
+            }
+
+            if let Some(value) = self.vector_binary(op, &left, &right, true)? {
+                return Ok(value);
             }
 
             return self.binary(op, left, right);
@@ -2756,7 +2796,7 @@ impl Evaluator<'_> {
         // `L ^ "a"` removes the first "a" where `L ^ list("a")` removes the last
         if op == Binary::BitXor
             && !matches!(right, GenericValue::List(_) | GenericValue::ArgList(_))
-            && let Some(index) = entries.iter().position(|(key, _)| *key == right)
+            && let Some(index) = entries.iter().position(|(key, _)| self.is_found(key, &right))
         {
             remove_range(entries, index..index + 1);
         } else {
@@ -2790,6 +2830,10 @@ impl Evaluator<'_> {
             return true;
         }
 
+        if let (Some(left), Some(right)) = (self.vector(left), self.vector(right)) {
+            return left == right;
+        }
+
         if let (GenericValue::List(left), GenericValue::List(right)) = (left, right)
             && let (Some(left), Some(right)) = (self.runtime.heap.list(*left), self.runtime.heap.list(*right))
             && left.is_alist()
@@ -2815,6 +2859,11 @@ impl Evaluator<'_> {
                         && left_value.as_ref().unwrap_or(&GenericValue::Null)
                             == right_value.as_ref().unwrap_or(&GenericValue::Null)
                 })
+    }
+
+    /// `Find()` takes an equal vector or matrix where `in` needs the same one
+    pub(crate) fn is_found(&self, item: &GenericValue, value: &GenericValue) -> bool {
+        item == value || item.object().is_some() && self.equivalent(item, value)
     }
 
     fn equivalence_entries(&self, value: &GenericValue) -> Option<Cow<'_, [Entry]>> {

@@ -16,6 +16,7 @@ use crate::{
     matrix::Matrix,
     text::{self, Unit},
     value::{ListData, ListId, ProcRef, Src, number_text},
+    vector::Vector,
     world::Position,
 };
 
@@ -276,17 +277,8 @@ impl Evaluator<'_> {
         match axis as i32 {
             1 => Ok(width.into()),
             2 => Ok(height.into()),
-            _ => self.new_vector(width, height),
+            _ => self.vector_call(None, &[width.into(), height.into()]),
         }
-    }
-
-    fn new_vector(&mut self, x: f32, y: f32) -> Result<GenericValue> {
-        let vector = GenericValue::Object(self.alloc_intrinsic(IntrinsicType::Vector)?);
-        for (name, value) in [(vars::X, x), (vars::Y, y), (vars::LEN, 2.0), (vars::SIZE, x.hypot(y))] {
-            self.write_field(vector.clone(), Identifier::from(name), value.into())?;
-        }
-
-        Ok(vector)
     }
 
     /// https://ref.dm-lang.org/proc/icon_states
@@ -543,6 +535,10 @@ impl Evaluator<'_> {
     ///
     /// Returns: The length of the data associated with E.
     pub(crate) fn length(&self, value: GenericValue, unit: Unit) -> f32 {
+        if let Some(vector) = self.vector(&value) {
+            return vector.len() as f32;
+        }
+
         (match value {
             GenericValue::List(id) | GenericValue::ArgList(id) => self.list_len(id),
             GenericValue::Text(s) | GenericValue::Resource(s) => text::len(&s, unit),
@@ -600,6 +596,11 @@ impl Evaluator<'_> {
         let mut values = values.into_iter();
         let mut result = values.next().unwrap_or_default();
         for value in values {
+            if let Some(vector) = self.vector_min_max(intrinsic, &value, &result)? {
+                result = vector;
+                continue;
+            }
+
             let order = self.compare(&value, &result)?;
             // 0 wins over the null it is equal to
             let is_zero =
@@ -632,15 +633,22 @@ impl Evaluator<'_> {
     /// https://ref.dm-lang.org/proc/ceil
     ///
     /// Returns: the ceiling of A
-    pub(crate) fn ceil(&self, value: &GenericValue) -> Result<GenericValue> {
-        Ok(self.number(value)?.ceil().into())
+    pub(crate) fn ceil(&mut self, value: &GenericValue) -> Result<GenericValue> {
+        self.each_component(value, f32::ceil)
     }
 
     /// https://ref.dm-lang.org/proc/floor
     ///
     /// Returns: the floor of A
-    pub(crate) fn floor(&self, value: &GenericValue) -> Result<GenericValue> {
-        Ok(self.number(value)?.floor().into())
+    pub(crate) fn floor(&mut self, value: &GenericValue) -> Result<GenericValue> {
+        self.each_component(value, f32::floor)
+    }
+
+    fn each_component(&mut self, value: &GenericValue, op: impl Fn(f32) -> f32) -> Result<GenericValue> {
+        match self.vector(value) {
+            Some(vector) => self.store_vector(None, vector.map(op)),
+            None => self.number(value).map(|number| op(number).into()),
+        }
     }
 
     /// https://ref.dm-lang.org/proc/sqrt
@@ -654,13 +662,15 @@ impl Evaluator<'_> {
     /// https://ref.dm-lang.org/proc/round
     ///
     /// Returns: rounded A
-    pub(crate) fn round(&self, args: &[GenericValue]) -> Result<GenericValue> {
+    pub(crate) fn round(&mut self, args: &[GenericValue]) -> Result<GenericValue> {
         let arg = |n: usize| args.get(n).cloned().unwrap_or_default();
 
-        let n = self.number(&arg(0))?;
         if args.len() < 2 {
-            Ok(n.floor().into())
+            self.floor(&arg(0))
+        } else if let Some(vector) = self.vector(&arg(0)) {
+            self.vector_round(vector, &arg(1))
         } else {
+            let n = self.number(&arg(0))?;
             let step = self.number(&arg(1))?;
             Ok(if step == 0.0 {
                 n
@@ -679,7 +689,11 @@ impl Evaluator<'_> {
     /// High: The highest value that can be returned.
     /// Returns: "Clamps" a value, usually a number, to a given allowable range from Low to High. If the value is
     /// already in that range, it is unchanged. Otherwise, the closer of Low or High is returned.
-    pub(crate) fn clamp(&self, value: &GenericValue, lo: &GenericValue, hi: &GenericValue) -> Result<GenericValue> {
+    pub(crate) fn clamp(&mut self, value: &GenericValue, lo: &GenericValue, hi: &GenericValue) -> Result<GenericValue> {
+        if let Some(vector) = self.vector_clamp([value, lo, hi])? {
+            return Ok(vector);
+        }
+
         let n = self.number(value)?;
         let lo = self.number(lo)?;
         let hi = self.number(hi)?;
@@ -845,6 +859,12 @@ impl Evaluator<'_> {
             let angle = self.number(angle)?;
 
             return self.store_matrix(None, matrix.then(Matrix::turn(angle)));
+        }
+
+        if let Some(vector) = self.vector(value) {
+            let turned = self.turned_vector(vector, angle, 1.0)?;
+
+            return self.store_vector(None, turned);
         }
 
         let dirs = [1, 9, 8, 10, 2, 6, 4, 5];
@@ -1598,7 +1618,7 @@ impl Evaluator<'_> {
     /// Returns: The sine of X, where X is in degrees.
     pub(crate) fn sin(&self, value: &GenericValue) -> Result<GenericValue> {
         let value = self.number(value)?;
-        Ok(number::f32(value.to_radians().sin(), &[value]).into())
+        Ok(number::f32(number::sin_cos(value).0, &[value]).into())
     }
 
     /// https://ref.dm-lang.org/proc/cos
@@ -1606,7 +1626,7 @@ impl Evaluator<'_> {
     /// Returns: The cosine of X, where X is in degrees.
     pub(crate) fn cos(&self, value: &GenericValue) -> Result<GenericValue> {
         let value = self.number(value)?;
-        Ok(number::f32(value.to_radians().cos(), &[value]).into())
+        Ok(number::f32(number::sin_cos(value).1, &[value]).into())
     }
 
     /// https://ref.dm-lang.org/proc/tan
@@ -1614,7 +1634,7 @@ impl Evaluator<'_> {
     /// Returns: The tangent of X, where X is in degrees.
     pub(crate) fn tan(&self, value: &GenericValue) -> Result<GenericValue> {
         let value = self.number(value)?;
-        Ok(number::f32(value.to_radians().tan(), &[value]).into())
+        Ok(number::f32(number::tan(value), &[value]).into())
     }
 
     /// https://ref.dm-lang.org/proc/arcsin
@@ -1641,6 +1661,12 @@ impl Evaluator<'_> {
     /// Returns: The inverse tangent in degrees.
     pub(crate) fn arctan(&self, args: &[GenericValue]) -> Result<GenericValue> {
         let arg = |n: usize| args.get(n).cloned().unwrap_or_default();
+
+        if let [value] = args
+            && let Some([x, y, ..]) = self.vector(value).as_ref().map(Vector::components)
+        {
+            return Ok(y.atan2(*x).to_degrees().into());
+        }
 
         let a = self.number(&arg(0))?;
 
@@ -1673,22 +1699,31 @@ impl Evaluator<'_> {
     /// https://ref.dm-lang.org/proc/sign
     ///
     /// Returns: 1 if A > 0, -1 if A < 0, 0 if A == 0
-    pub(crate) fn sign(&self, value: &GenericValue) -> Result<GenericValue> {
-        Ok(match self.number(value)? {
+    pub(crate) fn sign(&mut self, value: &GenericValue) -> Result<GenericValue> {
+        self.each_component(value, |number| match number {
             n if n > 0.0 => 1.0,
             n if n < 0.0 => -1.0,
             _ => 0.0,
-        }
-        .into())
+        })
     }
 
     /// https://ref.dm-lang.org/proc/lerp
     ///
     /// Returns: An interpolated value between A and B
-    pub(crate) fn lerp(&self, from: &GenericValue, to: &GenericValue, factor: &GenericValue) -> Result<GenericValue> {
+    pub(crate) fn lerp(
+        &mut self, from: &GenericValue, to: &GenericValue, factor: &GenericValue,
+    ) -> Result<GenericValue> {
+        let factor = self.number(factor)?;
+        if let (Some(from), Some(to)) = (self.vector(from), self.vector(to)) {
+            return self.store_vector(None, from.interpolate(to, factor));
+        }
+
+        if let (Some(from), Some(to)) = (self.matrix(from), self.matrix(to)) {
+            return self.store_matrix(None, from.interpolate(to, factor));
+        }
+
         let from = self.number(from)?;
         let to = self.number(to)?;
-        let factor = self.number(factor)?;
 
         Ok((from + (to - from) * factor).into())
     }
@@ -1696,15 +1731,15 @@ impl Evaluator<'_> {
     /// https://ref.dm-lang.org/proc/fract
     ///
     /// Returns: fractional part of A
-    pub(crate) fn fract(&self, value: &GenericValue) -> Result<GenericValue> {
-        Ok(self.number(value)?.fract().into())
+    pub(crate) fn fract(&mut self, value: &GenericValue) -> Result<GenericValue> {
+        self.each_component(value, f32::fract)
     }
 
     /// https://ref.dm-lang.org/proc/trunc
     ///
     /// Returns: truncated A
-    pub(crate) fn trunc(&self, value: &GenericValue) -> Result<GenericValue> {
-        Ok(self.number(value)?.trunc().into())
+    pub(crate) fn trunc(&mut self, value: &GenericValue) -> Result<GenericValue> {
+        self.each_component(value, f32::trunc)
     }
 
     /// https://ref.dm-lang.org/proc/isnan

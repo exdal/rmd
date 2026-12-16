@@ -19,6 +19,7 @@ mod text;
 mod toml_value;
 pub mod ui;
 pub mod value;
+mod vector;
 pub mod world;
 
 pub use error::{Fault, FaultKey, FaultKind, StackFrame, proc_name};

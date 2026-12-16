@@ -1,3 +1,4 @@
+use base::number;
 use codegen::opcode::Binary;
 use objtree::ObjectTree;
 
@@ -43,7 +44,7 @@ impl Matrix {
 
     /// `Turn()` is clockwise
     pub fn turn(degrees: f32) -> Self {
-        let (sin, cos) = degrees.to_radians().sin_cos();
+        let (sin, cos) = number::sin_cos(degrees);
 
         Self([cos, sin, 0.0, -sin, cos, 0.0])
     }
@@ -252,6 +253,13 @@ impl Evaluator<'_> {
         self.store_matrix(target, result)
     }
 
+    fn scale_factors(&self, value: &GenericValue) -> Result<[f32; 2]> {
+        match self.vector(value) {
+            Some(vector) => Ok([vector.components()[0], vector.components()[1]]),
+            None => self.number(value).map(|factor| [factor, factor]),
+        }
+    }
+
     pub(crate) fn matrix_binary(
         &mut self, op: Binary, left: &GenericValue, right: &GenericValue,
     ) -> Result<Option<GenericValue>> {
@@ -270,15 +278,16 @@ impl Evaluator<'_> {
             (Binary::Add, Ok(other)) => matrix.zip(other, |left, right| left + right),
             (Binary::Sub, Ok(other)) => matrix.zip(other, |left, right| left - right),
             (Binary::Mul, Err(factor)) => {
-                let factor = self.number(factor)?;
-                matrix.then(Matrix::scale(factor, factor))
+                let [x, y] = self.scale_factors(factor)?;
+                matrix.then(Matrix::scale(x, y))
             },
             (Binary::Div, Err(divisor)) => {
-                let divisor = self.number(divisor)?;
-                if divisor == 0.0 {
+                let [x, y] = self.scale_factors(divisor)?;
+                if x == 0.0 || y == 0.0 {
                     return Err(invalid(self));
                 }
-                matrix.then(Matrix::scale(1.0 / divisor, 1.0 / divisor))
+
+                matrix.then(Matrix::scale(1.0 / x, 1.0 / y))
             },
             _ => return Err(invalid(self)),
         };

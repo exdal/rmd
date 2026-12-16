@@ -5222,6 +5222,107 @@ fn json_encode_matches_byond() {
 }
 
 #[test]
+fn vectors_match_byond() {
+    let source = fixture!("programs/vectors_match_byond.dm");
+    let expected = [
+        (
+            "from_numbers",
+            "vector(1,2) vector(1,2,3) vector(0,1) vector(1,2,0) vector(4,5)",
+        ),
+        (
+            "from_text",
+            "vector(1,2) vector(1,2,3) vector(1,-0.5) vector(1000,2) vector(0,10,2)",
+        ),
+        (
+            "from_lists_and_vectors",
+            "vector(1,2) vector(1,0,3) vector(1,2) vector(9,2)",
+        ),
+        ("fields", "3 4 0 2 5 2 3 3 /vector"),
+        ("writes", "vector(0,5,7) vector(0,5,0)"),
+        ("sizes", "vector(6,8) vector(-3,-4) vector(0,0) 0 inf"),
+        (
+            "as_text",
+            r#"vector(0.333333,1e+10) vector(0,1e-07) {"a":"vector(1,2)"} vector(inf,1e+30)"#,
+        ),
+        ("types", "1 1 0 0 0 2 0 1"),
+        ("indexes", "4 5 6 4"),
+        ("loops", "9 0"),
+        ("aliases", "vector(10,7,2) vector(9,6,2) 1"),
+        ("passed", "vector(14,16) vector(3.5,4) vector(0,1)"),
+        ("static_lists", "vector(50,-7) vector(3,-7) 4"),
+        ("type_vars", "vector(6,3) vector(1,2)"),
+        ("equality", "1 0 1 0 0 1"),
+        ("in_lists", "1 0 2 0 vector(3,4);vector(5,6);vector(1,2) null 1"),
+        (
+            "sums",
+            "vector(4,6,5) vector(-2,-2,-5) vector(0,0,3) vector(2,4,3) vector(-1,2,-3)",
+        ),
+        (
+            "products",
+            "vector(2,4) vector(3,8) vector(3,8,0) vector(0,0) vector(3,8) 0",
+        ),
+        (
+            "quotients",
+            "vector(0.5,1) vector(0.25,0.25) vector(0.25,0.25,0) vector(2,8)",
+        ),
+        ("remainders", "vector(2,-1) vector(2,-3) vector(2.5,-1) vector(1.5,-1)"),
+        (
+            "matrices",
+            "vector(8,20,3) vector(0.666667,-1.33333,3) vector(8,16) 4 18 1 1.5",
+        ),
+        ("dot_and_cross", "32 11 vector(-3,6,-3) vector(0,0,-2)"),
+        (
+            "interpolation",
+            "vector(2,4,4.5) vector(5,10) vector(0.3,0.7) vector(2,4) vector(1,2)",
+        ),
+        (
+            "normalizing",
+            "vector(0.6,0.8) 1 vector(0,0) vector(0.285714,0.428571,0.857143)",
+        ),
+        (
+            "turning",
+            "vector(2,-1) vector(1.86603,1.23205) vector(0,1,0) vector(1.64198,1.51964,2.9991) vector(-2,1) vector(0,-1,0) vector(1.10805,2.5875,2.46517)",
+        ),
+        ("limits", "vector(1,4) vector(3,5,0) vector(1,9) null vector(2,4) null"),
+        (
+            "rounding",
+            "vector(1,-2) vector(2,-1) vector(20,25) vector(1,-2) vector(2,-1) vector(1,-1) vector(0.5,-0.25) vector(1,-1)",
+        ),
+        ("angles", "45 180 vector(1,0) vector(0,0) 0"),
+        ("tangents", "inf -inf -inf inf 0 1 1.73205 "),
+    ];
+    for (name, text) in expected {
+        assert_eq!(run_text_proc(source, name).expect(name), text, "{name}");
+    }
+
+    let faults = [
+        "bad_count",
+        "bad_list",
+        "bad_text",
+        "bad_component",
+        "bad_new",
+        "bad_index",
+        "bad_index_write",
+        "bad_z",
+        "bad_len",
+        "bad_sum",
+        "bad_null_sum",
+        "bad_quotient",
+        "bad_dividend",
+        "bad_shift",
+        "bad_power",
+        "bad_comparison",
+        "bad_min",
+        "bad_dot",
+        "bad_turn",
+        "bad_lerp",
+    ];
+    for name in faults {
+        assert!(run_text_proc(source, name).is_err(), "{name}");
+    }
+}
+
+#[test]
 fn text_macros_mark_the_text() {
     let source = fixture!("programs/text_macros_mark_the_text.dm");
     let expected = [
