@@ -5208,6 +5208,22 @@ fn number_text_procs_match_byond() {
 }
 
 #[test]
+fn icon_state_only_keeps_text() {
+    let source = fixture!("programs/icon_state_only_keeps_text.dm");
+    let cleared = "text text null null null null null null null ";
+    let expected = [
+        ("on_obj", cleared),
+        ("on_image", cleared),
+        ("on_mutable_appearance", cleared),
+        ("on_datum", "text text other null other other other other other "),
+        ("by_name", "null"),
+    ];
+    for (name, text) in expected {
+        assert_eq!(run_text_proc(source, name).expect(name), text, "{name}");
+    }
+}
+
+#[test]
 fn datums_interpolate_as_their_type() {
     let source = fixture!("programs/datums_interpolate_as_their_type.dm");
 

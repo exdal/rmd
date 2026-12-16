@@ -2423,19 +2423,27 @@ impl Evaluator<'_> {
             .is_some_and(|root| self.tree.is_subtype_of(ty, root))
     }
 
+    fn has_appearance(&self, id: ObjectId) -> bool {
+        self.runtime
+            .heap
+            .object(id)
+            .is_some_and(|object| self.is_atom_or_image(object.ty))
+    }
+
     fn is_transform(&self, id: ObjectId, key: &str) -> bool {
-        key == vars::TRANSFORM
-            && self
-                .runtime
-                .heap
-                .object(id)
-                .is_some_and(|object| self.is_atom_or_image(object.ty))
+        key == vars::TRANSFORM && self.has_appearance(id)
     }
 
     pub fn write_field(&mut self, object: GenericValue, name: Identifier, value: GenericValue) -> Result<()> {
         let key = name.as_str();
         let value = match object {
             GenericValue::Object(id) if self.is_transform(id, key) => self.copy_transform(&value)?,
+            // BYOND only keeps text here
+            GenericValue::Object(id)
+                if key == vars::ICON_STATE && !matches!(value, GenericValue::Text(_)) && self.has_appearance(id) =>
+            {
+                GenericValue::Null
+            },
             _ => value,
         };
 
