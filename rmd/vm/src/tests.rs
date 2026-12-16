@@ -5197,19 +5197,24 @@ fn json_encode_matches_byond() {
             "escapes",
             r#""quote \" backslash \\ slash / tab \t newline \n unicode \u00e7""#,
         ),
-        ("control_byte", r#""\udc01""#),
+        ("control_byte", r#""\u0001\u001b""#),
         ("control_characters", r#""\b\f\r""#),
         ("delete_character", "\"\u{7f}\""),
         ("surrogate_pair", r#""\ud83d\ude00""#),
-        ("pretty_object", "{\n    \"a\": 1, \n    \"b\": [\n        2\n    ]\n}"),
+        ("pretty_object", "{\n\t\"a\": 1, \n\t\"b\": [\n\t\t2\n\t]\n}"),
         ("pretty_empty", "[]"),
-        ("pretty_empty_member", "{\n    \"a\": []\n}"),
-        (
-            "pretty_array",
-            "[\n    {\n        \"a\": 1, \n        \"b\": 2\n    }, \n    3\n]",
-        ),
+        ("pretty_empty_member", "{\n\t\"a\": []\n}"),
+        ("pretty_array", "[\n\t{\n\t\t\"a\": 1, \n\t\t\"b\": 2\n\t}, \n\t3\n]"),
         ("strict_flag_is_ignored", "[1]"),
-        ("round_trip", "q\"uote|2.5|three|0|1"),
+        ("round_trip", "q\"uote|2.5|three|0|1|1"),
+        ("self_containing", "[null]"),
+        ("cycle_of_two", "[1,[null,2]]"),
+        ("self_as_a_value", r#"{"k":1,"me":null}"#),
+        ("shared_twice", "[[7],[7]]"),
+        (
+            "nesting",
+            "[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]|[[[[[[[[[[[[[[[[[[[[null]]]]]]]]]]]]]]]]]]]]|1",
+        ),
     ];
     for (name, json) in expected {
         assert_eq!(run_text_proc(source, name).expect(name), json, "{name}");
@@ -5286,13 +5291,6 @@ fn atoms_interpolate_as_their_name() {
     for (name, text) in expected {
         assert_eq!(run_text_proc(source, name).expect(name), text, "{name}");
     }
-}
-
-#[test]
-fn json_encode_faults_past_the_depth_limit() {
-    let fault = run_text_proc(fixture!("programs/json_encode_matches_byond.dm"), "self_containing")
-        .expect_err("a list holding itself");
-    assert_eq!(fault.kind, FaultKind::Memory);
 }
 
 fn bake_with_a_turf_under_a_probe(profile: &str) -> (ObjectTree, Bake) {

@@ -15,7 +15,7 @@ use crate::{
     json, lighting,
     matrix::Matrix,
     text::{self, Unit},
-    value::{ListData, ProcRef, Src, number_text},
+    value::{ListData, ListId, ProcRef, Src, number_text},
     world::Position,
 };
 
@@ -1189,19 +1189,24 @@ impl Evaluator<'_> {
     /// Returns: A JSON-formatted text string.
     pub(crate) fn json_encode(&mut self, value: &GenericValue, flags: u32) -> Result<GenericValue> {
         let mut output = String::new();
-        self.json_write(&mut output, value, 0, flags & JSON_PRETTY_PRINT != 0)?;
+        self.json_write(&mut output, value, &mut Vec::new(), flags & JSON_PRETTY_PRINT != 0)?;
 
         self.text(output)
     }
 
-    fn json_write(&mut self, output: &mut String, value: &GenericValue, depth: usize, is_pretty: bool) -> Result<()> {
-        if depth >= json::MAX_DEPTH || output.len() > self.limits.text_bytes {
+    fn json_write(
+        &mut self, output: &mut String, value: &GenericValue, parents: &mut Vec<ListId>, is_pretty: bool,
+    ) -> Result<()> {
+        if output.len() > self.limits.text_bytes {
             return Err(self.fault(FaultKind::Memory));
         }
 
         match value {
+            _ if parents.len() >= json::MAX_ENCODED_LISTS => output.push_str("null"),
             GenericValue::Null | GenericValue::Omitted => output.push_str("null"),
             GenericValue::Num(number) => json::write_number(output, *number),
+            // a list inside itself
+            GenericValue::List(id) | GenericValue::ArgList(id) if parents.contains(id) => output.push_str("null"),
             GenericValue::List(id) | GenericValue::ArgList(id) => {
                 let entries = self
                     .runtime
@@ -1212,6 +1217,7 @@ impl Evaluator<'_> {
                 let is_object = self.is_alist(*id) || entries.iter().any(|(_, value)| value.is_some());
                 let (open, close) = if is_object { ('{', '}') } else { ('[', ']') };
                 output.push(open);
+                parents.push(*id);
                 for (index, (key, entry)) in entries.iter().enumerate() {
                     if index > 0 {
                         output.push(',');
@@ -1222,7 +1228,7 @@ impl Evaluator<'_> {
 
                     if is_pretty {
                         output.push('\n');
-                        output.push_str(&"    ".repeat(depth + 1));
+                        output.push_str(&"\t".repeat(parents.len()));
                     }
 
                     if is_object {
@@ -1242,17 +1248,18 @@ impl Evaluator<'_> {
                         self.json_write(
                             output,
                             entry.as_ref().unwrap_or(&GenericValue::Null),
-                            depth + 1,
+                            parents,
                             is_pretty,
                         )?;
                     } else {
-                        self.json_write(output, key, depth + 1, is_pretty)?;
+                        self.json_write(output, key, parents, is_pretty)?;
                     }
                 }
 
+                parents.pop();
                 if is_pretty && !entries.is_empty() {
                     output.push('\n');
-                    output.push_str(&"    ".repeat(depth));
+                    output.push_str(&"\t".repeat(parents.len()));
                 }
 
                 output.push(close);
