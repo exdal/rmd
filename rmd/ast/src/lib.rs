@@ -522,6 +522,8 @@ fn integer(value: f32) -> u32 {
         i32::MAX as u32
     } else if value < -LIMIT {
         -i32::MAX as u32
+    } else if value.is_nan() {
+        i32::MIN as u32
     } else {
         value as i64 as u32
     }
@@ -535,7 +537,7 @@ pub fn shift_right_in_place(value: f32, count: f32) -> f32 {
 pub fn fold_number(op: BinaryOp, lhs: f32, rhs: f32) -> Option<f32> {
     use BinaryOp::*;
 
-    if matches!(op, Div | Mod | FloatMod) && rhs == 0.0 {
+    if matches!(op, Div | FloatMod) && rhs == 0.0 {
         return None;
     }
 
@@ -548,13 +550,7 @@ pub fn fold_number(op: BinaryOp, lhs: f32, rhs: f32) -> Option<f32> {
         Sub => float(lhs - rhs),
         Mul => float(lhs * rhs),
         Div => float(lhs / rhs),
-        Mod => {
-            if rhs.trunc() == 0.0 {
-                return None;
-            }
-
-            float(lhs.trunc() % rhs.trunc())
-        },
+        Mod => (integer(lhs) as i32).checked_rem(integer(rhs) as i32)? as f32,
         FloatMod => float(lhs % rhs),
         Pow => float(lhs.powf(rhs)),
         BitAnd => bits(integer(lhs) & integer(rhs)),
@@ -612,6 +608,7 @@ mod tests {
     fn mod_truncates_and_float_mod_does_not() {
         assert_eq!(fold_number(BinaryOp::Mod, 7.9, 3.9), Some(1.0));
         assert_eq!(fold_number(BinaryOp::FloatMod, 7.5, 2.0), Some(1.5));
+        assert_eq!(fold_number(BinaryOp::Mod, 1e12, 1000.0), Some(647.0));
     }
 
     #[test]

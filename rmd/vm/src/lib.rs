@@ -14,6 +14,7 @@ mod intrinsic;
 pub mod json;
 mod lighting;
 pub mod matrix;
+mod number;
 pub mod profile;
 mod text;
 mod toml_value;

@@ -5162,6 +5162,52 @@ fn numbers_interpolate_like_byond() {
 }
 
 #[test]
+fn number_text_procs_match_byond() {
+    let source = fixture!("programs/number_text_procs_match_byond.dm");
+    let expected = [
+        (
+            "default_digits",
+            "0 5.7 999999 1e+06 1.23457e+06 1.67772e+07 1e-05 -255 ",
+        ),
+        ("few_digits", "6 3e+02 2 4 0.0001 2.4e+02 0.12 0.38 1.2e+08 "),
+        (
+            "many_digits",
+            "5.69999980927 9.99999974738e-06 123456792 1000000015047466219876688855040 0.100000001490116119384765625 ",
+        ),
+        ("not_a_number", "0 0 0 3e+023e+02"),
+        (
+            "radixes",
+            "'11111111' '0377' '0255' '00ff' '0073' '-101' '-5' '-5' '-5' '-5' '' '' '0' '0' '' '00' '00' '00' '00' '00' ",
+        ),
+        (
+            "radix_limits",
+            "'11111111111111111111111111111111' '37777777777' '4294967295' 'ffffffff' '1z141z3' 00000000000000000000000000000101",
+        ),
+        (
+            "bad_radixes",
+            "bad radix, invalid radix, 5;bad radix, invalid radix, 5;bad radix, invalid radix, 5;bad radix, invalid radix, 5;bad radix, invalid radix, 5;bad radix, invalid radix, 5;",
+        ),
+        ("reads_decimal", "null 5 null 0.5 5 null -5 1 1 100 1.5 1 null "),
+        ("reads_limits", "null null null null 0 3.40282347e+38 16777216 1 "),
+        ("reads_hexadecimal", "31 -31 0 0 1.5 0.5 8 0.75 8.58993459e+09 "),
+        ("reads_values", "null -5.69999981 null null 5.699999815.69999981"),
+        (
+            "reads_radix",
+            "255 255 -16 10.5 4.2949673e+09 null null 483 -4.2949673e+09 4.2949673e+09 1295 35.5 ",
+        ),
+        ("reads_radix_exponents", "6 0.125 8 5 null 1 null 2744 438 "),
+        ("reads_radix_fractions", "7.0078125 67108864 1.078125 5 -0.5 "),
+        ("negative_zeros", "0 -0 0 -0 -0 -0 -0 0 "),
+        ("fractions", "-0.75 0 -0 0.5 "),
+        ("remainders", "647 -647 -1 1000 904 "),
+        ("passed_remainders", "647 647 -1 -1 -2 -2 -1 -1 "),
+    ];
+    for (name, text) in expected {
+        assert_eq!(run_text_proc(source, name).expect(name), text, "{name}");
+    }
+}
+
+#[test]
 fn datums_interpolate_as_their_type() {
     let source = fixture!("programs/datums_interpolate_as_their_type.dm");
 

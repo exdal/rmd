@@ -14,8 +14,9 @@ use crate::{
     },
     json, lighting,
     matrix::Matrix,
+    number::parse_number,
     text::{self, Unit},
-    value::{ListData, ListId, ProcRef, Src, number_text},
+    value::{ListData, ListId, ProcRef, Src, radix_text, significant_text},
     vector::Vector,
     world::Position,
 };
@@ -952,11 +953,30 @@ impl Evaluator<'_> {
 
     /// https://ref.dm-lang.org/proc/num2text
     ///
+    /// N: A number.
+    /// SigFig: Number of significant digits.
+    /// Digits: Minimum number of digits
+    /// Radix: The base of the number, e.g. 16 is hexadecimal.
     /// Returns: A text string.
-    pub(crate) fn num2text(&mut self, value: &GenericValue) -> Result<GenericValue> {
-        let n = self.number(value)?;
+    pub(crate) fn num2text(
+        &mut self, value: &GenericValue, digits: Option<GenericValue>, radix: Option<GenericValue>,
+    ) -> Result<GenericValue> {
+        let n = value.num().unwrap_or_default();
+        let digits = digits.map_or(6, |digits| digits.num().unwrap_or_default() as usize);
+        let text = match radix {
+            Some(radix) => radix_text(n, digits, self.radix(&radix, "bad radix")?),
+            None => significant_text(n, digits),
+        };
 
-        self.text(number_text(n))
+        self.text(text)
+    }
+
+    fn radix(&self, value: &GenericValue, message: &str) -> Result<u32> {
+        value
+            .num()
+            .map(|radix| radix as u32)
+            .filter(|radix| (2..=36).contains(radix))
+            .ok_or_else(|| self.fault(FaultKind::InvalidOperation(message.into())))
     }
 
     /// https://ref.dm-lang.org/proc/text2num
@@ -964,8 +984,17 @@ impl Evaluator<'_> {
     /// T: A text string.
     /// radix: The radix/base of the number, e.g. 16 for hexadecimal
     /// Returns: A number.
-    pub(crate) fn text2num(&self, text: &str) -> GenericValue {
-        text.trim().parse::<f32>().map(GenericValue::Num).unwrap_or_default()
+    pub(crate) fn text2num(&self, value: GenericValue, radix: Option<GenericValue>) -> Result<GenericValue> {
+        if matches!(value, GenericValue::Num(_)) {
+            return Ok(value);
+        }
+
+        let radix = radix.map_or(Ok(10), |radix| self.radix(&radix, "invalid radix"))?;
+        let GenericValue::Text(text) = value else {
+            return Ok(GenericValue::Null);
+        };
+
+        Ok(parse_number(&text, radix).map(GenericValue::Num).unwrap_or_default())
     }
 
     /// https://ref.dm-lang.org/proc/uppertext
@@ -1732,7 +1761,10 @@ impl Evaluator<'_> {
     ///
     /// Returns: fractional part of A
     pub(crate) fn fract(&mut self, value: &GenericValue) -> Result<GenericValue> {
-        self.each_component(value, f32::fract)
+        // like C's `modf`, so the sign stays and infinity has no fraction
+        let fract = |number: f32| if number.is_infinite() { 0.0 } else { number % 1.0 };
+
+        self.each_component(value, |number| fract(number).copysign(number))
     }
 
     /// https://ref.dm-lang.org/proc/trunc

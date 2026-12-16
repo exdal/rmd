@@ -289,8 +289,8 @@ impl<'a> Evaluator<'a> {
                 self.rgb2num(name, arg(0))
             },
             Intrinsic::Rgb2num => Err(self.fault(FaultKind::Blocked(name.into()))),
-            Intrinsic::Num2text => self.num2text(&arg(0)),
-            Intrinsic::Text2num => Ok(self.text2num(text(0))),
+            Intrinsic::Num2text => self.num2text(&arg(0), optional_arg(1), optional_arg(2)),
+            Intrinsic::Text2num => self.text2num(arg(0), optional_arg(1)),
             Intrinsic::Uppertext => self.uppertext(text(0)),
             Intrinsic::Lowertext => self.lowertext(text(0)),
             Intrinsic::Sorttext | Intrinsic::SorttextEx => self.sorttext(intrinsic, text(0), text(1)),
