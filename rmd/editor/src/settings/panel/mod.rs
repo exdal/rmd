@@ -1,4 +1,4 @@
-use dear_imgui_rs::{Condition, SliderFlags, Ui, WindowFlags, WindowKey, WindowKeyError};
+use dear_imgui_rs::{Condition, Ui, WindowFlags, WindowKey, WindowKeyError};
 use ui::{
     theme::Themes,
     widgets::{center_next_window, dpi, focus_window_on_hover},
@@ -286,14 +286,12 @@ fn draw_general_settings(ui: &Ui, settings: &mut Settings) {
     ui.checkbox("Auto save", &mut settings.auto_save);
     {
         let _disabled = ui.begin_disabled_with_cond(!settings.auto_save);
-        ui.set_next_item_width(180.0 * dpi(ui));
-        ui.slider_config(
-            "Auto save interval (minutes)",
-            *AUTO_SAVE_MINUTES.start(),
-            *AUTO_SAVE_MINUTES.end(),
-        )
-        .flags(SliderFlags::ALWAYS_CLAMP)
-        .build(&mut settings.auto_save_minutes);
+        let (min, max) = (*AUTO_SAVE_MINUTES.start() as i32, *AUTO_SAVE_MINUTES.end() as i32);
+        let mut minutes = settings.auto_save_minutes as i32;
+        ui.set_next_item_width(120.0 * dpi(ui));
+        if ui.input_int("Auto save interval (minutes)", &mut minutes) {
+            settings.auto_save_minutes = minutes.clamp(min, max) as u32;
+        }
     }
 
     ui.separator();
