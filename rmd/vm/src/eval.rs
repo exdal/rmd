@@ -1268,8 +1268,11 @@ impl<'a> Evaluator<'a> {
                     let body = self.jump_target(frame)?;
                     let catch = self.jump_target(frame)?;
                     let flow = match self.execute_from(frame, body) {
-                        Err(fault) if matches!(fault.kind, FaultKind::Thrown(_)) => self.execute_from(frame, catch)?,
-                        flow => flow?,
+                        Err(fault) => {
+                            self.catch(fault)?;
+                            self.execute_from(frame, catch)?
+                        },
+                        Ok(flow) => flow,
                     };
 
                     match flow {
@@ -2981,6 +2984,19 @@ impl Evaluator<'_> {
         self.thrown = Some(value);
 
         self.fault(FaultKind::Thrown(description))
+    }
+
+    /// Leaves the caught value for `CatchValue`, or returns a fault that `catch` can't handle
+    fn catch(&mut self, fault: Fault) -> Result<()> {
+        let caught = match fault.kind {
+            FaultKind::External(_) => self.throw_exception(fault.kind.to_string()),
+            _ => fault,
+        };
+
+        match caught.kind {
+            FaultKind::Thrown(_) => Ok(()),
+            _ => Err(caught),
+        }
     }
 
     /// BYOND does not call `/exception/New()` for errors that it raises itself

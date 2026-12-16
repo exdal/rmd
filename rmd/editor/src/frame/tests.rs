@@ -1263,6 +1263,39 @@ fn sprite_textures_use_the_resolved_direction_and_first_frame() {
 }
 
 #[test]
+fn sprite_textures_use_the_last_frame_of_a_loop_that_ends() {
+    let file = IconFile {
+        source: IconSource::Path(PathBuf::from(ICON)),
+        metadata: Metadata {
+            version: String::from("4.0"),
+            width: 32,
+            height: 32,
+            states: vec![IconState {
+                name: String::from("light-on"),
+                dirs: 1,
+                frames: 3,
+                loop_count: 1,
+                ..Default::default()
+            }],
+        },
+        sheet_width: 32 * 3,
+        sheet_height: 32,
+        pixels: vec![255; 32 * 3 * 32 * 4],
+    };
+    let mut textures = TextureCatalog::new();
+    textures.insert(ICON, &file).expect("insert animated icon");
+    let appearance = Appearance {
+        icon: Some(String::from(ICON)),
+        icon_state: Some(String::from("light-on")),
+        ..Default::default()
+    };
+
+    let texture = super::sprite_texture(&textures, &appearance).expect("light switch thumbnail");
+
+    assert_eq!(texture, textures.lookup(ICON, 2).unwrap());
+}
+
+#[test]
 fn prefab_updates_touch_only_the_changed_sprite_and_preserve_sorting() {
     let tree = tree(&[("/turf/floor", "floor", 2.0), ("/obj/table", "table", 3.0)]);
     let textures = textures(&["floor", "table"]);

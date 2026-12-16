@@ -709,8 +709,9 @@
 	update_appearance()
 	return ..()
 
+// Initialize() puts the extinguisher in and updates the icon.
 /obj/structure/extinguisher_cabinet/demir_bake_appearance()
-	update_appearance(UPDATE_ICON)
+	Initialize(TRUE)
 
 /atom/proc/demir_finish_appearance()
 	return
@@ -771,6 +772,12 @@
 /obj/machinery/light_switch/demir_power_change()
 	..()
 	set_light(area.lightswitch ? 0 : light_on_range)
+
+// check_updates() remembers what it last drew. Reset it, or the bake skips the indicator lights.
+/obj/machinery/power/apc/demir_power_change()
+	..()
+	update_state = initial(update_state)
+	update_overlay = initial(update_overlay)
 
 /turf/open/floor/circuit/demir_apply_light()
 	if(!always_off && demir_area_powered(get_area(src), AREA_USAGE_LIGHT))

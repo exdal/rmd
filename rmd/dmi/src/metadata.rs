@@ -88,6 +88,14 @@ impl IconState {
     pub fn is_animated(&self) -> bool {
         self.frames > 1
     }
+
+    pub fn still_frame(&self) -> u32 {
+        if self.loop_count == 0 || self.rewind {
+            return 0;
+        }
+
+        self.frames.saturating_sub(1)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -209,7 +217,7 @@ fn parse_u32(value: &str) -> Result<u32, MetadataError> {
 
 #[cfg(test)]
 mod tests {
-    use crate::metadata::{Dir, Metadata};
+    use crate::metadata::{Dir, IconState, Metadata};
 
     const DESCRIPTION: &str = "# BEGIN DMI\nversion = 4.0\n\twidth = 32\n\theight = 32\nstate = \"chair\"\n\tdirs = \
                                4\n\tframes = 1\nstate = \"table\"\n\tdirs = 1\n\tframes = 2\n\tdelay = 2,2\n# END \
@@ -254,5 +262,19 @@ mod tests {
         assert_eq!(chair.sprite_index(Dir::West, 0), 3);
         // `dirs = 1`
         assert_eq!(metadata.find("table").unwrap().sprite_index(Dir::West, 1), 5);
+    }
+
+    #[test]
+    fn a_loop_that_ends_rests_on_its_last_frame() {
+        let state = |loop_count, rewind| IconState {
+            frames: 3,
+            loop_count,
+            rewind,
+            ..Default::default()
+        };
+
+        assert_eq!(state(0, false).still_frame(), 0);
+        assert_eq!(state(1, false).still_frame(), 2);
+        assert_eq!(state(1, true).still_frame(), 0);
     }
 }

@@ -5345,6 +5345,24 @@ fn external_calls_are_blocked_until_trusted() {
 }
 
 #[test]
+fn a_library_that_does_not_load_is_catchable() {
+    let (tree, module) = compile(fixture!("programs/external_libraries.dm"));
+    let root = std::env::temp_dir();
+
+    for name in ["catch_missing", "catch_load_missing"] {
+        let caught =
+            run_external(&tree, &module, Some(&root), ExternalAccess::Trusted, name).expect("should be caught");
+        assert!(
+            matches!(&caught, GenericValue::Text(text) if text.starts_with("external library: missing not found")),
+            "{name}: {caught:?}"
+        );
+    }
+
+    let fault = run_external(&tree, &module, None, ExternalAccess::Blocked, "catch_blocked").expect_err("sandbox");
+    assert_eq!(fault.kind, FaultKind::Blocked("call_ext".into()));
+}
+
+#[test]
 fn external_calls_reach_a_trusted_library() {
     let (tree, module) = compile(fixture!("programs/external_libraries.dm"));
     let root = std::env::temp_dir().join(format!("rmd-external-{}", std::process::id()));

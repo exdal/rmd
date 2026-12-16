@@ -63,6 +63,22 @@
 /datum/controller/configuration/demir_preview/New()
 	config = src
 
+// Without a library that loads, GAGS atoms keep their mapped icons.
+// TODO: remove this mess when codebase has 64 bit rustg, come on lummy
+/proc/demir_can_load_gags()
+	if(!demir_trusted())
+		return FALSE
+
+	// __detect_rust_g() looks outside the codebase on Linux, which the sandbox blocks.
+	__rust_g = "rust_g"
+	try
+		load_ext(RUST_G, "iconforge_load_gags_config")
+	catch(var/exception/error)
+		world.log << "GAGS icons are off. [error.name]"
+		return FALSE
+
+	return TRUE
+
 /datum/controller/subsystem/processing/greyscale/demir_preview/New()
 	SSgreyscale = src
 	initialized = TRUE
@@ -106,7 +122,7 @@
 		SSicon_smooth = new /datum/controller/subsystem/icon_smooth/demir_preview
 	if(!SSvis_overlays)
 		SSvis_overlays = new /datum/controller/subsystem/vis_overlays/demir_preview
-	if(!SSgreyscale && demir_trusted())
+	if(!SSgreyscale && demir_can_load_gags())
 		SSgreyscale = new /datum/controller/subsystem/processing/greyscale/demir_preview
 	bitflag_lists = list()
 	gvars_datum_init_order = list()
@@ -824,6 +840,12 @@
 		return
 
 	set_light(brightness, bulb_power, color || bulb_colour)
+
+// check_updates() remembers what it last drew. Reset it, or the bake skips the indicator lights.
+/obj/machinery/power/apc/demir_power_change()
+	..()
+	update_state = initial(update_state)
+	update_overlay = initial(update_overlay)
 
 /turf/open/floor/circuit/demir_apply_light()
 	if(!always_off && demir_area_powered(get_area(src), AREA_USAGE_LIGHT))

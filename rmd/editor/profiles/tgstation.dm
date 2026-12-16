@@ -51,7 +51,23 @@
 /datum/controller/subsystem/icon_smooth/demir_preview/add_to_queue(atom/thing)
 	return
 
-// Configs load when the first atom asks for a GAGS icon, so a missing library fails only GAGS atoms.
+// Without a library that loads, GAGS atoms keep their mapped icons.
+// TODO: remove this mess when codebase has 64 bit rustg, come on lummy
+/proc/demir_can_load_gags()
+	if(!demir_trusted())
+		return FALSE
+
+	// __detect_rust_g() looks outside the codebase on Linux, which the sandbox blocks.
+	__rust_g = "rust_g"
+	try
+		load_ext(RUST_G, "iconforge_load_gags_config")
+	catch(var/exception/error)
+		world.log << "GAGS icons are off. [error.name]"
+		return FALSE
+
+	return TRUE
+
+// Configs load when the first atom asks for a GAGS icon.
 /datum/controller/subsystem/processing/greyscale/demir_preview/New()
 	SSgreyscale = src
 	initialized = TRUE
@@ -95,7 +111,7 @@
 		SSspatial_grid = new /datum/controller/subsystem/spatial_grid/demir_preview
 	if(!SSicon_smooth)
 		SSicon_smooth = new /datum/controller/subsystem/icon_smooth/demir_preview
-	if(!SSgreyscale && demir_trusted())
+	if(!SSgreyscale && demir_can_load_gags())
 		SSgreyscale = new /datum/controller/subsystem/processing/greyscale/demir_preview
 	bitflag_lists = list()
 	gvars_datum_init_order = list()
@@ -770,8 +786,9 @@
 	update_appearance()
 	return ..()
 
+// Initialize() puts the extinguisher in and updates the icon.
 /obj/structure/extinguisher_cabinet/demir_bake_appearance()
-	update_appearance(UPDATE_ICON)
+	Initialize(TRUE)
 
 /atom/proc/demir_finish_appearance()
 	return
@@ -831,6 +848,12 @@
 /obj/machinery/light_switch/demir_power_change()
 	..()
 	set_light(area.lightswitch ? 0 : light_on_range)
+
+// check_updates() remembers what it last drew. Reset it, or the bake skips the indicator lights.
+/obj/machinery/power/apc/demir_power_change()
+	..()
+	update_state = initial(update_state)
+	update_overlay = initial(update_overlay)
 
 /turf/open/floor/circuit/demir_apply_light()
 	if(!always_off && demir_area_powered(get_area(src), AREA_USAGE_LIGHT))

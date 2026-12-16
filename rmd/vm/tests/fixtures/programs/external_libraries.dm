@@ -27,6 +27,24 @@
 /proc/call_missing_function()
 	return call_ext("merge", "absent")()
 
+/proc/catch_missing()
+	try
+		call_ext("missing", "merge")()
+	catch(var/exception/error)
+		return error.name
+
+/proc/catch_load_missing()
+	try
+		load_ext("missing", "merge")
+	catch(var/exception/error)
+		return error.name
+
+/proc/catch_blocked()
+	try
+		call_ext("merge", "merge")()
+	catch
+		return "caught"
+
 /proc/call_cwd()
 	return call_ext("merge", "cwd")()
 
