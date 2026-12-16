@@ -6,6 +6,7 @@ use dmm::{Map, MapFormat, Size};
 use prefab::Prefab;
 
 use crate::{
+    activity::Activity,
     document::{MapDocument, command::Edit, grid::TileView},
     session::{
         Session,
@@ -316,6 +317,56 @@ fn auto_save_leaves_a_file_something_else_wrote_until_a_manual_save() {
     assert!(session.state.document_mut(switched.0).unwrap().resize(3, 1, &[]));
     session.auto_save();
     assert!(!session.state.document(switched.0).unwrap().is_dirty());
+}
+
+#[test]
+fn saves_are_announced_once_with_how_many_maps_they_wrote() {
+    let dir = TempDir::new("save-activity");
+    let mut session = Session::new();
+    let ids = ["a.dmm", "b.dmm", "c.dmm"].map(|name| {
+        let path = dir.join(name);
+        std::fs::write(&path, "opened").unwrap();
+
+        session
+            .state
+            .open_document(MapDocument::open(&path, Map::new(Size { x: 1, y: 1, z: 1 }), 1))
+    });
+    let mark_unsaved = |session: &mut Session, count: usize| {
+        for id in &ids[..count] {
+            session.state.document_mut(*id).unwrap().mark_unsaved();
+        }
+    };
+    let saved = |maps: &str, is_auto| Activity::Saved {
+        maps: maps.to_owned(),
+        is_auto,
+    };
+
+    session.auto_save();
+    session.save_all();
+    assert!(session.activity.is_empty(), "nothing was written");
+
+    session.save_map().unwrap();
+    session.save_map().unwrap();
+    assert_eq!(session.activity.len(), 1, "saving again only refreshes the line");
+    assert_eq!(session.activity.back().unwrap().1, saved("c.dmm", false));
+
+    mark_unsaved(&mut session, 2);
+    session.save_all();
+    assert_eq!(session.activity.back().unwrap().1, saved("2 maps", false));
+
+    mark_unsaved(&mut session, 2);
+    std::fs::write(dir.join("a.dmm"), "written by a branch switch").unwrap();
+    session.auto_save();
+    let [.., (_, skipped), (_, written)] = session.activity.make_contiguous() else {
+        panic!("both results are announced");
+    };
+    assert_eq!(
+        *skipped,
+        Activity::AutoSaveSkipped {
+            maps: String::from("a.dmm")
+        }
+    );
+    assert_eq!(*written, saved("b.dmm", true));
 }
 
 #[test]

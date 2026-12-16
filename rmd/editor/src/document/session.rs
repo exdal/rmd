@@ -361,6 +361,8 @@ impl Session {
 
     pub fn auto_save(&mut self) -> AutoSaveOutcome {
         let mut outcome = AutoSaveOutcome::default();
+        let mut saved = Vec::new();
+        let mut skipped = Vec::new();
         for id in self.state.document_ids() {
             let Some(document) = self.state.document(id).filter(|document| document.is_dirty()) else {
                 continue;
@@ -370,8 +372,10 @@ impl Session {
                 continue;
             };
 
+            let title = document.title();
             // only a manual save may replace what something else wrote
             if document.is_changed_on_disk() {
+                skipped.push(title);
                 continue;
             }
 
@@ -383,10 +387,16 @@ impl Session {
                 continue;
             }
 
-            if let Err(error) = self.save_document(id) {
-                outcome.error.get_or_insert_with(|| (path, error.to_string()));
+            match self.save_document(id) {
+                Ok(()) => saved.push(title),
+                Err(error) => {
+                    outcome.error.get_or_insert_with(|| (path, error.to_string()));
+                },
             }
         }
+
+        self.record_auto_save_skipped(&skipped);
+        self.record_saved(&saved, true);
 
         outcome
     }
@@ -396,11 +406,15 @@ impl Session {
             return Err(std::io::Error::other("no map is open"));
         };
 
-        self.save_document(id)
+        self.save_document(id)?;
+        self.record_active_saved();
+
+        Ok(())
     }
 
     pub fn save_all(&mut self) -> SaveAllOutcome {
         let mut outcome = SaveAllOutcome::default();
+        let mut saved = Vec::new();
         for id in self.state.document_ids() {
             let Some(document) = self.state.document(id).filter(|document| document.is_dirty()) else {
                 continue;
@@ -411,10 +425,16 @@ impl Session {
                 continue;
             };
 
-            if let Err(error) = self.save_document(id) {
-                outcome.error.get_or_insert_with(|| (path, error.to_string()));
+            let title = document.title();
+            match self.save_document(id) {
+                Ok(()) => saved.push(title),
+                Err(error) => {
+                    outcome.error.get_or_insert_with(|| (path, error.to_string()));
+                },
             }
         }
+
+        self.record_saved(&saved, false);
 
         outcome
     }
@@ -428,7 +448,16 @@ impl Session {
             return Err(std::io::Error::other("no map is open"));
         };
 
-        self.write_document(id, Some((path, format)))
+        self.write_document(id, Some((path, format)))?;
+        self.record_active_saved();
+
+        Ok(())
+    }
+
+    fn record_active_saved(&mut self) {
+        if let Some(title) = self.state.active_document().map(MapDocument::title) {
+            self.record_saved(&[title], false);
+        }
     }
 
     fn write_document(&mut self, id: DocumentId, target: Option<(&Path, MapFormat)>) -> io::Result<()> {

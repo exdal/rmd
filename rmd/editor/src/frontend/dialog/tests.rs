@@ -339,6 +339,32 @@ fn a_failed_save_keeps_the_confirmation_and_map_open() {
 }
 
 #[test]
+fn saving_shows_a_notice_without_a_co_op_session() {
+    let _guard = CONTEXT_LOCK.lock().unwrap();
+    let dir = TempDir::new("save-notice");
+    let mut app = CloseUi::new();
+    let id = app.add_map(dir.join("map.dmm"), true, false);
+    app.select(id);
+    // SAFETY: the test owns the current context and its rendered windows.
+    let is_shown = || unsafe {
+        let notice = sys::igFindWindowByName(c"##activity".as_ptr());
+        !notice.is_null() && (*notice).Active
+    };
+    assert!(!is_shown());
+
+    for down in [true, false] {
+        for key in [Key::ModCtrl, Key::S] {
+            app.context.io_mut().add_key_event(key, down);
+        }
+        app.step();
+    }
+    app.settle();
+
+    assert!(!app.session.state.document(id).unwrap().is_dirty());
+    assert!(is_shown());
+}
+
+#[test]
 fn a_failed_save_all_shows_which_map_and_why() {
     let _guard = CONTEXT_LOCK.lock().unwrap();
     let dir = TempDir::new("save-all-failure");

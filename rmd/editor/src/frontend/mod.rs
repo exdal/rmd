@@ -14,9 +14,10 @@ use render::{AdapterInfo, Camera, GuideLine, MapViewInteraction, MapViewRect};
 use ui::theme::Themes;
 
 use crate::{
+    activity::draw_activity,
     app::{external_editor::SourceLocation, pacing::FrameDemand, update::UpdateCheck},
     bake::panel::RuntimesPanel,
-    coop::panel::{CoopDialog, comment::CommentDraft, draw_activity, notice::CoopNotice, presence::FollowedView},
+    coop::panel::{CoopDialog, comment::CommentDraft, notice::CoopNotice, presence::FollowedView},
     dm_ui::panel::DmUi,
     document::{
         DocumentId,
@@ -562,9 +563,7 @@ impl UiState {
 
         self.draw_map_dialogs(ui, session, &menu);
         let coop_open = self.draw_coop_dialogs(ui, session, settings, loading, menu.coop_dialog);
-        if let Some(coop) = session.coop()
-            && draw_activity(ui, coop)
-        {
+        if draw_activity(ui, session) {
             self.raise_demand(FrameDemand::Full);
         }
 

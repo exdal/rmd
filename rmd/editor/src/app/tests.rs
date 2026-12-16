@@ -301,6 +301,8 @@ a
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(saved.format, format);
         assert_eq!(saved.tile_at(Coord::new(1, 1, 1)), map.tile_at(Coord::new(1, 1, 1)));
+        // the save notice redraws until it fades
+        app.session.activity.clear();
     }
     fs::remove_dir_all(root).unwrap();
 }

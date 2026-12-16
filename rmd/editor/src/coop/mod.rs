@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap},
     net::SocketAddr,
     path::PathBuf,
     sync::mpsc,
@@ -14,6 +14,7 @@ use net::{
     PRESENCE_REFRESH, PasswordHash, PeerId, PeerInfo, Selection, SeqId, Server, View,
 };
 
+use crate::activity::{self, Activity, ActivityLog};
 use crate::document::DocumentId;
 use crate::session::Session;
 
@@ -31,24 +32,12 @@ const CURSOR_SMOOTHING: f32 = 20.0;
 // map pixels, close enough to the received position to stop drawing at full rate
 const CURSOR_SETTLED: f32 = 0.1;
 
-const MAX_ACTIVITY: usize = 8;
-
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum CoopStatus {
     Connecting,
     Connected,
     Ended(String),
     CodebaseMismatch { expected: CodebaseId },
-}
-
-pub(crate) enum Activity {
-    Joined(PeerInfo),
-    Left(PeerInfo),
-    Unshared {
-        path: String,
-        by: PeerId,
-        nick: Option<String>,
-    },
 }
 
 const PRESENCE_TIMEOUT: Duration = Duration::from_secs(3 * PRESENCE_REFRESH.as_secs());
@@ -146,7 +135,7 @@ pub(crate) struct Coop {
     pub peers: BTreeMap<PeerId, RemotePeer>,
     pub comments: BTreeMap<CommentId, Comment>,
     pub shared_maps: BTreeMap<String, SharedMap>,
-    pub activity: VecDeque<(Instant, Activity)>,
+    pub activity: ActivityLog,
     following: Option<Following>,
     prepared: (mpsc::Sender<Prepared>, mpsc::Receiver<Prepared>),
     server: Option<Server>,
@@ -405,10 +394,7 @@ impl Coop {
     }
 
     fn record(&mut self, activity: Activity) {
-        self.activity.push_back((Instant::now(), activity));
-        if self.activity.len() > MAX_ACTIVITY {
-            self.activity.pop_front();
-        }
+        activity::record(&mut self.activity, activity);
     }
 
     // shared maps stay until the session closes their pending documents
