@@ -166,6 +166,34 @@ impl CloseUi {
 }
 
 #[test]
+fn view_keys_work_without_the_mouse_on_the_map_but_not_while_typing() {
+    let _guard = CONTEXT_LOCK.lock().unwrap();
+    let mut app = CloseUi::new();
+    let id = app.add_map("map.dmm", false, false);
+    app.select(id);
+    let tap = |app: &mut CloseUi, key| {
+        for down in [true, false] {
+            app.context.io_mut().add_key_event(key, down);
+            app.step();
+        }
+        app.settle();
+    };
+
+    let is_lit = app.session.options.show_lighting;
+    tap(&mut app, Key::L);
+    assert_eq!(app.session.options.show_lighting, !is_lit);
+
+    app.context.io_mut().add_key_event(Key::ModCtrl, true);
+    tap(&mut app, Key::F);
+    app.context.io_mut().add_key_event(Key::ModCtrl, false);
+    app.settle();
+    assert!(app.context.io().want_text_input(), "ctrl+f goes to the search box");
+
+    tap(&mut app, Key::L);
+    assert_eq!(app.session.options.show_lighting, !is_lit, "the letter went to the box");
+}
+
+#[test]
 fn dirty_close_popup_recenters_after_leaving_fullscreen() {
     let _guard = CONTEXT_LOCK.lock().unwrap();
     for desktop in [false, true] {

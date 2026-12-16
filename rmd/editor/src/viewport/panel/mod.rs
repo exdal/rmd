@@ -14,7 +14,6 @@ use self::{
     overlay::{OverlayRect, overlay_padding},
     overlays::{banner_contains, draw_recent_prefabs},
     selection::{ViewGestures, conflict_controls_contain, prepare_region_preview, sync_gestures},
-    shortcuts::choose_recent_on_key,
     tools::{
         Clicks, apply_right_click, configure_tool_interaction, draw_node_hit, drive_node_tool, interaction_mode,
         shows_picked,
@@ -194,7 +193,6 @@ pub(crate) struct ViewFrame<'a> {
     pub(crate) id: DocumentId,
     kind: ViewKind,
     pub(crate) camera: &'a mut Controller,
-    refit: &'a mut bool,
     pub(crate) gestures: &'a mut ViewGestures,
     blame_popup: &'a mut Option<BlamePopup>,
     context: &'a mut Option<MenuTarget>,
@@ -594,7 +592,6 @@ impl UiState {
             id,
             kind,
             camera,
-            refit,
             gestures,
             blame_popup,
             context,
@@ -615,16 +612,9 @@ impl UiState {
         frame.is_hovered = frame.is_pointed && comment_hit.is_none() && frame.is_active;
         let is_drag_panning = frame.is_hovered && settings.keybindings.get(KeybindAction::PanDrag).is_held(ui);
         self.release_momentary_tool(ui, session, frame.is_hovered && !is_drag_panning);
-        choose_recent_on_key(ui, session, settings, frame.is_focused);
 
         if kind == ViewKind::Map && frame.is_hovered && !ui.io().want_text_input() {
             self.pan_and_zoom(ui, settings, &mut frame, is_drag_panning);
-            self.apply_view_shortcuts(ui, session, settings, frame.refit);
-            if *frame.refit {
-                let (width, height) = session.extent_px();
-                frame.camera.frame_map(width, height);
-                *frame.refit = false;
-            }
         }
 
         frame.is_hovered &= !is_drag_panning;

@@ -31,7 +31,8 @@ fn resizing_the_map_rebuilds_the_render_cache_and_undo_restores_it() {
                 .map(TileView::to_tile),
             Some(fill.clone())
         );
-        assert_eq!(session.extent_px(), (width as f32 * tile, height as f32 * tile));
+        let id = session.state.active().unwrap();
+        assert_eq!(session.extent_px_of(id), (width as f32 * tile, height as f32 * tile));
         assert_render_cache_matches_rebuild(&session);
 
         assert!(session.undo());

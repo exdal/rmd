@@ -498,6 +498,7 @@ impl UiState {
         let mut menu = self.draw_menu_bar(ui, session, settings, loading);
         self.draw_command_palette(ui, session, settings, loading, &mut menu);
         self.read_edit_keys(ui, session, settings, &mut menu);
+        self.read_view_keys(ui, session, settings, &mut menu);
         self.apply_window_actions(settings, &menu);
         settings.mirror_camera ^= menu.toggle_mirror_camera;
         self.edit_command = menu.edit;

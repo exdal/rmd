@@ -55,6 +55,83 @@ fn grid_overlay_shortcuts_toggle_settings_while_hovered() {
 }
 
 #[test]
+fn view_keys_work_while_the_mouse_is_over_another_panel() {
+    let _guard = CONTEXT_LOCK.lock().unwrap();
+    let mut app = RectangleUiHarness::new();
+    app.settings.focus_windows_on_hover = false;
+    app.focus_other_window = true;
+    app.view.focus = false;
+    let [first, second] = ["/obj/structure/table", "/obj/structure/chair"].map(|path| {
+        let prefab = Prefab::new(TreePath::parse(path));
+        app.session.state.choose_prefab(prefab.clone());
+
+        prefab
+    });
+    app.session.set_tool(Tool::Pick);
+    app.view.camera.camera.x = 5000.0;
+    for _ in 0..2 {
+        app.pointer([730.0, 50.0], false);
+    }
+    assert!(app.view.hovered_coord.is_none());
+
+    let tap = |app: &mut RectangleUiHarness, key| {
+        app.key(key, true);
+        app.key(key, false);
+    };
+    let (is_lit, is_outlined) = (
+        app.session.options.show_lighting,
+        app.session.options.show_area_outlines,
+    );
+    tap(&mut app, Key::L);
+    tap(&mut app, Key::O);
+    tap(&mut app, Key::G);
+    assert_eq!(app.session.options.show_lighting, !is_lit);
+    assert_eq!(app.session.options.show_area_outlines, !is_outlined);
+    assert!(!app.settings.show_tile_grid);
+
+    app.key(Key::ModCtrl, true);
+    tap(&mut app, Key::Key2);
+    app.key(Key::ModCtrl, false);
+    assert!(!app.session.is_layer_visible(TypeLayer::Turf));
+    assert_eq!(
+        app.session.state.palette.as_ref(),
+        Some(&second),
+        "ctrl+2 is not a recent key"
+    );
+
+    tap(&mut app, Key::X);
+    assert_eq!(app.session.tool(), Tool::Delete);
+
+    tap(&mut app, Key::Key2);
+    assert_eq!(app.session.state.palette.as_ref(), Some(&first));
+
+    tap(&mut app, Key::Home);
+    assert!(app.view.camera.camera.x < 5000.0, "home frames the map again");
+
+    tap(&mut app, Key::PageUp);
+    assert!(app.state.new_level_dialog.is_some());
+}
+
+#[test]
+fn view_keys_do_nothing_while_a_modal_is_open() {
+    let _guard = CONTEXT_LOCK.lock().unwrap();
+    let mut app = RectangleUiHarness::new();
+    app.session.set_tool(Tool::Pick);
+    app.pointer(app.tile(5, 8), false);
+    app.is_modal_open = true;
+    app.step();
+    app.step();
+
+    for key in [Key::G, Key::X] {
+        app.key(key, true);
+        app.key(key, false);
+    }
+
+    assert!(app.settings.show_tile_grid);
+    assert_eq!(app.session.tool(), Tool::Pick);
+}
+
+#[test]
 fn going_to_a_tile_opens_a_view_on_its_level_and_flashes_its_turf() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/env");
     let mut session = Session::new();

@@ -100,6 +100,8 @@ impl RectangleUiHarness {
         self.state
             .draw_command_palette(ui, &mut self.session, &self.settings, false, &mut menu);
         self.state.read_edit_keys(ui, &self.session, &self.settings, &mut menu);
+        self.state
+            .read_view_keys(ui, &mut self.session, &self.settings, &mut menu);
         self.state.edit_command = self.state.edit_command.or(menu.edit);
         self.state.apply_history_actions(&mut self.session, &menu);
         self.state
@@ -128,8 +130,7 @@ impl RectangleUiHarness {
                 view: &mut self.view,
                 interaction: &mut self.interaction,
                 guide_badges: &[],
-
-                refit_requested: false,
+                refit_requested: menu.refit,
                 keep_open: &mut true,
                 coop: &mut Default::default(),
             },

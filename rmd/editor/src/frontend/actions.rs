@@ -1,8 +1,8 @@
 use std::mem;
 
-use dear_imgui_rs::Ui;
+use dear_imgui_rs::{PopupQueryFlags, Ui};
 
-use super::{SCREENSHOT_KEYS, ScreenshotRequest, StartupPanelFocus, UiState, menu::MenuActions};
+use super::{LAYER_KEYS, SCREENSHOT_KEYS, ScreenshotRequest, StartupPanelFocus, UiState, menu::MenuActions};
 use crate::{
     document::panel::{SAVE_MAP_POPUP, SaveDialog},
     search::panel::SimilarMatchKind,
@@ -51,10 +51,11 @@ impl UiState {
     }
 
     fn map_keys_enabled(&self, ui: &Ui, session: &Session) -> bool {
-        session.map().is_some()
-            && self.save_dialog.is_none()
-            && !self.settings_window.is_capturing_keybind()
-            && !ui.io().want_text_input()
+        session.map().is_some() && self.keys_enabled(ui)
+    }
+
+    fn keys_enabled(&self, ui: &Ui) -> bool {
+        self.save_dialog.is_none() && !self.settings_window.is_capturing_keybind() && !ui.io().want_text_input()
     }
 
     pub(super) fn apply_history_actions(&mut self, session: &mut Session, menu: &MenuActions) {
@@ -87,6 +88,50 @@ impl UiState {
                 .find(|(action, _)| settings.keybindings.get(*action).is_pressed(ui))
                 .map(|(_, command)| command);
         }
+    }
+
+    // none of these need to know what the mouse points at
+    pub(super) fn read_view_keys(
+        &mut self, ui: &Ui, session: &mut Session, settings: &Settings, menu: &mut MenuActions,
+    ) {
+        let is_stash_hovered = self.stash_view.take_hovered();
+        // a stash entry only becomes the active map once clicked
+        let has_view = is_stash_hovered || session.map().is_some();
+        if !has_view || !self.keys_enabled(ui) || ui.is_popup_open_with_flags("", PopupQueryFlags::ANY_POPUP) {
+            return;
+        }
+
+        let is_pressed = |action| settings.keybindings.get(action).is_pressed(ui);
+        menu.toggle_areas |= is_pressed(KeybindAction::ShowAreas);
+        menu.toggle_area_outlines |= is_pressed(KeybindAction::ShowAreaOutlines);
+        menu.toggle_lighting |= is_pressed(KeybindAction::ShowLighting);
+        menu.toggle_tile_grid |= is_pressed(KeybindAction::ShowTileGrid);
+        menu.toggle_pixel_grid |= is_pressed(KeybindAction::ShowPixelGrid);
+        menu.level_delta += i32::from(is_pressed(KeybindAction::LevelUp));
+        menu.level_delta -= i32::from(is_pressed(KeybindAction::LevelDown));
+        for (action, layer) in LAYER_KEYS {
+            if is_pressed(action) {
+                session.toggle_layer(layer);
+            }
+        }
+
+        if is_pressed(KeybindAction::ShowAllLayers) {
+            session.show_all_types();
+        }
+
+        if is_pressed(KeybindAction::Refit) {
+            if is_stash_hovered {
+                self.stash_view.refit();
+            } else {
+                menu.refit = true;
+            }
+        }
+
+        if let Some(index) = settings.keybindings.pressed_recent(ui) {
+            session.choose_recent(index);
+        }
+
+        self.choose_tool_on_key(ui, session, settings);
     }
 
     pub(super) fn apply_file_actions(

@@ -26,6 +26,7 @@ use super::{
 use crate::{
     coop::panel::presence::CoopPresence,
     document::{DocumentId, MapDocument, selection::Selection},
+    frame::session::TypeLayer,
     frontend::{UiState, fixtures::RectangleUiHarness},
     git::conflict::Side,
     gizmo::panel::{GizmoMapView, GizmoState, RegionDrag, RegionGizmoTarget},

@@ -21,6 +21,7 @@ pub(crate) struct StashView {
     camera: Controller,
     placed: bool,
     refit: bool,
+    is_hovered: bool,
 }
 
 impl StashView {
@@ -30,11 +31,17 @@ impl StashView {
             camera: Controller::new(),
             placed: false,
             refit: true,
+            is_hovered: false,
         })
     }
 
     pub(crate) fn refit(&mut self) {
         self.refit = true;
+    }
+
+    /// Whether the last frame drew the stash under the mouse
+    pub(crate) fn take_hovered(&mut self) -> bool {
+        mem::take(&mut self.is_hovered)
     }
 }
 
@@ -117,13 +124,11 @@ impl UiState {
                 camera.resize(extent.0, extent.1);
                 let mouse = ui.io().mouse_pos();
                 let is_hovered = ui.is_window_hovered() && canvas.contains(mouse);
+                self.stash_view.is_hovered = is_hovered;
                 if is_hovered && !ui.io().want_text_input() {
                     let is_drag_panning = settings.keybindings.get(KeybindAction::PanDrag).is_held(ui);
                     let center = [extent.0 as f32 * 0.5, extent.1 as f32 * 0.5];
                     self.pan_and_zoom_camera(ui, settings, &mut camera, origin, center, is_drag_panning);
-                    let mut refit = mem::take(&mut self.stash_view.refit);
-                    self.apply_view_shortcuts(ui, session, settings, &mut refit);
-                    self.stash_view.refit = refit;
                 }
 
                 if mem::take(&mut self.stash_view.refit) {

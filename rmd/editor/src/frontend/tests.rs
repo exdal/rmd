@@ -1,7 +1,7 @@
 use base::{coord::Coord, path::TreePath};
 use std::{cell::Cell, path::PathBuf};
 
-use dear_imgui_rs::DockLayout;
+use dear_imgui_rs::{DockLayout, Key};
 use dmm::Size;
 use prefab::Prefab;
 use ui::{
@@ -903,6 +903,79 @@ fn the_stash_view_follows_its_panel_and_hands_the_active_map_back() {
     assert!(context.render_legacy().valid());
     assert!(!state.map_views.contains_key(&entry));
     assert_eq!(session.state.active(), Some(map));
+}
+
+#[test]
+fn the_refit_key_frames_the_stash_under_the_mouse_and_leaves_the_map_alone() {
+    let _guard = CONTEXT_LOCK.lock().unwrap();
+    let mut context = docking_context();
+    let mut state = UiState::new(false).unwrap();
+    state.show_welcome = false;
+    let mut session = Session::new();
+    let mut themes = Themes::load(None, context.style(), DEFAULT_THEME);
+    let map = session.state.open_document(crate::document::MapDocument::new(
+        dmm::Map::new(Size { x: 4, y: 4, z: 1 }),
+        1,
+    ));
+    let entry = stash_region(&mut session);
+    let mut settings = Settings {
+        focus_windows_on_hover: false,
+        ..Settings::default()
+    };
+    settings.panels.stash = true;
+    let mut step = |context: &mut dear_imgui_rs::Context, state: &mut UiState| {
+        let ui = context.frame();
+        state.draw(ui, &mut session, &mut settings, &mut themes, None).unwrap();
+        assert!(context.render_legacy().valid());
+    };
+
+    let center = context.io().display_size().map(|size| size * 0.5);
+    context.io_mut().add_mouse_pos_event(center);
+    for _ in 0..4 {
+        step(&mut context, &mut state);
+    }
+    let framed = state.map_views[&entry].camera.camera.x;
+
+    for key in [Key::RightArrow, Key::Home] {
+        for down in [true, false] {
+            context.io_mut().add_key_event(key, down);
+            step(&mut context, &mut state);
+        }
+
+        let is_framed = (state.map_views[&entry].camera.camera.x - framed).abs() < 0.01;
+        assert_eq!(is_framed, key == Key::Home, "{key:?}");
+    }
+
+    state.map_views.get_mut(&map).unwrap().refit = false;
+    context.io_mut().add_key_event(Key::Home, true);
+    step(&mut context, &mut state);
+    assert!(!state.map_views[&map].refit);
+}
+
+#[test]
+fn view_keys_reach_a_hovered_stash_without_any_map_open() {
+    let _guard = CONTEXT_LOCK.lock().unwrap();
+    let mut context = docking_context();
+    let mut state = UiState::new(false).unwrap();
+    state.show_welcome = false;
+    let mut session = Session::new();
+    let mut themes = Themes::load(None, context.style(), DEFAULT_THEME);
+    stash_region(&mut session);
+    let mut settings = Settings::default();
+    settings.panels.stash = true;
+    let is_lit = session.options.show_lighting;
+
+    let center = context.io().display_size().map(|size| size * 0.5);
+    context.io_mut().add_mouse_pos_event(center);
+    for frame in 0..6 {
+        context.io_mut().add_key_event(Key::L, frame == 4);
+        let ui = context.frame();
+        state.draw(ui, &mut session, &mut settings, &mut themes, None).unwrap();
+        assert!(context.render_legacy().valid());
+    }
+
+    assert!(session.map().is_none());
+    assert_eq!(session.options.show_lighting, !is_lit);
 }
 
 #[test]

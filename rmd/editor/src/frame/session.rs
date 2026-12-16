@@ -223,12 +223,6 @@ impl Session {
         self.texture_revision
     }
 
-    pub fn extent_px(&self) -> (f32, f32) {
-        self.state
-            .active()
-            .map_or_else(|| self.tile_extent(None), |id| self.extent_px_of(id))
-    }
-
     pub fn capture_region(&self, id: DocumentId, selection: Option<Selection>) -> Option<([u32; 2], [u32; 2])> {
         // bottom left origin
 
