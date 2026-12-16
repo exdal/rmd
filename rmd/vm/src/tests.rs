@@ -3186,6 +3186,32 @@ fn icon_states_answer_from_the_host_table() {
 }
 
 #[test]
+fn icon_sizes_come_as_numbers_or_a_vector() {
+    let (tree, module) = compile(fixture!("programs/icon_sizes_come_as_numbers_or_a_vector.dm"));
+    for (name, size, expected) in [
+        ("sized", [20, 48], "20 48 48 1 20 48 0 2 52"),
+        ("sized", [32, 32], "32 32 32 1 32 32 0 2 45.2548"),
+        ("empty", [32, 32], "0 0 0 1 0 0 0 2 0"),
+    ] {
+        let mut runtime = Runtime::default();
+        runtime.icons = IconStates::new([(String::from("icons/door.dmi"), Vec::new(), size)]);
+        let result = runtime
+            .run(
+                &tree,
+                &module,
+                proc(&tree, &module.index, name),
+                None,
+                None,
+                Vec::new(),
+                Limits::default(),
+            )
+            .expect("fixture should execute");
+
+        assert_eq!(result, GenericValue::from(expected), "{name} {size:?}");
+    }
+}
+
+#[test]
 fn unsupported_output_targets_are_blocked() {
     let (tree, module) = compile(fixture!("programs/unsupported_output_targets_are_blocked.dm"));
     let fault = Runtime::default()

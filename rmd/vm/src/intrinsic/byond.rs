@@ -259,15 +259,34 @@ impl Evaluator<'_> {
         self.range_list(args, include_center, Sight::Line)
     }
 
-    pub(crate) fn dm_icon_size(&self, icon_file: GenericValue, axis: f32) -> Result<GenericValue> {
+    /// https://ref.dm-lang.org/icon/proc/Size
+    ///
+    /// Returns: The width for axis 1, the height for axis 2, otherwise a vector of both.
+    pub(crate) fn dm_icon_size(&mut self, icon_file: GenericValue, axis: f32) -> Result<GenericValue> {
         let icon = self.icon_file(icon_file);
         let size = match &icon {
             GenericValue::Resource(path) | GenericValue::Text(path) => self.runtime.icons.size(path),
+            // an empty `/icon`
+            GenericValue::Null => Some([0, 0]),
             _ => None,
         }
         .ok_or_else(|| self.fault(FaultKind::Unsupported(format!("size of icon {}", icon.display()))))?;
 
-        Ok((size[usize::from(axis == 2.0)] as f32).into())
+        let [width, height] = size.map(|side| side as f32);
+        match axis as i32 {
+            1 => Ok(width.into()),
+            2 => Ok(height.into()),
+            _ => self.new_vector(width, height),
+        }
+    }
+
+    fn new_vector(&mut self, x: f32, y: f32) -> Result<GenericValue> {
+        let vector = GenericValue::Object(self.alloc_intrinsic(IntrinsicType::Vector)?);
+        for (name, value) in [(vars::X, x), (vars::Y, y), (vars::LEN, 2.0), (vars::SIZE, x.hypot(y))] {
+            self.write_field(vector.clone(), Identifier::from(name), value.into())?;
+        }
+
+        Ok(vector)
     }
 
     /// https://ref.dm-lang.org/proc/icon_states

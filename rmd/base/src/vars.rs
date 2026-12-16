@@ -26,6 +26,7 @@ pub const PIXEL_Y: &str = "pixel_y";
 pub const PIXEL_Z: &str = "pixel_z";
 pub const PLANE: &str = "plane";
 pub const SCREEN_LOC: &str = "screen_loc";
+pub const SIZE: &str = "size";
 pub const STEP_X: &str = "step_x";
 pub const STEP_Y: &str = "step_y";
 pub const TAG: &str = "tag";
