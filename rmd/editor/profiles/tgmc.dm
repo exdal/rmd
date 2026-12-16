@@ -13,6 +13,7 @@
 #define DEMIR_GROUP_CAMERAS (1<<4)
 #define DEMIR_GROUP_POWER (1<<5)
 #define DEMIR_GROUP_PLATFORMS (1<<6)
+#define DEMIR_GROUP_HELPERS (1<<7)
 #define DEMIR_GROUP_UNDERFLOOR (DEMIR_GROUP_CABLES | DEMIR_GROUP_PIPES | DEMIR_GROUP_DISPOSALS)
 
 // If a TGMC coder sees this, please extract this into a real dmi so I can get rid of this shit.
@@ -73,6 +74,7 @@
 	var/show_camera_ranges = FALSE
 	var/show_weeds = FALSE
 	var/power_all = TRUE
+	var/fullbright_helpers = FALSE
 	var/show_platforms = FALSE
 	var/image/hull
 	var/image/tough
@@ -98,6 +100,8 @@
 		demir_define_group(DEMIR_GROUP_WEEDS, /obj/effect/landmark/weed_node)
 		demir_define_group(DEMIR_GROUP_POWER, /obj/machinery)
 		demir_define_group(DEMIR_GROUP_PLATFORMS, /obj/structure/platform)
+		demir_define_group(DEMIR_GROUP_HELPERS, /obj/effect/landmark)
+		demir_define_group(DEMIR_GROUP_HELPERS, /obj/effect/mapping_helpers)
 		demir_node_group(/obj/structure/cable, /turf/closed, null, "cable_layer")
 		demir_node_group(/obj/machinery/atmospherics/pipe, /turf/closed, /obj/machinery/atmospherics/pipe/simple, list("piping_layer", "pipe_color"))
 		demir_node_group(/obj/structure/disposalpipe, /turf/closed, /obj/structure/disposalpipe/segment)
@@ -211,6 +215,11 @@
 		// Every area reads the toggle, and movable lights add masks to appearances.
 		demir_rebake(DEMIR_BAKE_LIGHT)
 		demir_rebake(DEMIR_BAKE_APPEARANCE)
+
+	var/bright = imgui_checkbox("Full bright map helpers", src.fullbright_helpers)
+	if(bright != src.fullbright_helpers)
+		src.fullbright_helpers = bright
+		demir_rebake(DEMIR_BAKE_APPEARANCE, DEMIR_GROUP_HELPERS)
 
 	imgui_separator("Under-floor")
 	var/cables = imgui_checkbox("Cables", src.show_cables)
@@ -388,6 +397,10 @@
 
 // Landmarks and mapping helpers are invisible in game. Draw them unlit and on top so they stay readable in dark areas.
 /atom/proc/demir_draw_unlit_on_top()
+	var/datum/demir/tgmc/profile = demir_profile()
+	if(!profile.fullbright_helpers)
+		return
+
 	plane = ABOVE_LIGHTING_PLANE
 	var/image/unlit = image(icon, icon_state, dir = dir)
 	unlit.demir_emissive = TRUE
@@ -819,6 +832,7 @@
 #undef DEMIR_GROUP_POWER
 #undef DEMIR_GROUP_PLATFORMS
 #undef DEMIR_GROUP_UNDERFLOOR
+#undef DEMIR_GROUP_HELPERS
 #undef DEMIR_WALL_LABELS_DMI
 
 #endif

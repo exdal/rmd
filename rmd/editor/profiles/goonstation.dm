@@ -12,6 +12,7 @@
 #endif
 
 #define DEMIR_GROUP_POWER (1<<0)
+#define DEMIR_GROUP_HELPERS (1<<1)
 
 /atom/proc/demir_prepare_state()
 	return
@@ -169,10 +170,12 @@
 /datum/demir/goonstation
 	default = TRUE
 	var/power_all = TRUE
+	var/fullbright_helpers = FALSE
 
 	New()
 		..()
 		demir_define_group(DEMIR_GROUP_POWER, /obj/machinery)
+		demir_define_group(DEMIR_GROUP_HELPERS, /obj/landmark)
 
 // ui() writes are rolled back unless the viewer changed something that frame, so panel state
 // lives in the profile's vars.
@@ -180,6 +183,12 @@
 	if(!imgui_begin("Goonstation"))
 		imgui_end()
 		return
+
+	imgui_separator("Baking")
+	var/bright = imgui_checkbox("Full bright map helpers", src.fullbright_helpers)
+	if(bright != src.fullbright_helpers)
+		src.fullbright_helpers = bright
+		demir_rebake(DEMIR_BAKE_APPEARANCE, DEMIR_GROUP_HELPERS)
 
 	imgui_separator("Power")
 	var/is_powered_all = imgui_checkbox("All areas powered", src.power_all)
@@ -442,6 +451,10 @@
 // Landmarks are invisible in game. Draw them unlit and on top so they stay readable in dark areas.
 /obj/landmark/demir_bake_appearance()
 	. = ..()
+	var/datum/demir/goonstation/profile = demir_profile()
+	if(!profile.fullbright_helpers)
+		return
+
 	plane = PLANE_ABOVE_LIGHTING
 	var/image/unlit = image(icon, icon_state, dir = dir)
 	unlit.demir_emissive = TRUE
@@ -738,5 +751,6 @@
 	target.demir_apply_light()
 
 #undef DEMIR_GROUP_POWER
+#undef DEMIR_GROUP_HELPERS
 
 #endif

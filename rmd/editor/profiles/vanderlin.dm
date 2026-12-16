@@ -6,6 +6,8 @@
 // state from a connection list that the game fills over two init passes.
 #ifdef __DEMIR_BAKE__
 
+#define DEMIR_GROUP_HELPERS (1<<0)
+
 /datum/controller/subsystem/overlays/demir_preview/New()
 	SSoverlays = src
 	stats = list()
@@ -144,12 +146,30 @@
 /datum/demir/vanderlin
 	default = TRUE
 	var/sun_color
+	var/fullbright_helpers = FALSE
 
 	New()
 		..()
 		if(!GLOB)
 			GLOB = new /datum/controller/global_vars/demir_preview
 		sun_color = demir_daylight_color()
+		demir_define_group(DEMIR_GROUP_HELPERS, /obj/effect/landmark)
+		demir_define_group(DEMIR_GROUP_HELPERS, /obj/effect/mapping_helpers)
+
+// ui() writes are rolled back unless the viewer changed something that frame, so panel state
+// lives in the profile's vars.
+/datum/demir/vanderlin/ui(atom/target)
+	if(!imgui_begin("Vanderlin"))
+		imgui_end()
+		return
+
+	imgui_separator("Baking")
+	var/bright = imgui_checkbox("Full bright map helpers", src.fullbright_helpers)
+	if(bright != src.fullbright_helpers)
+		src.fullbright_helpers = bright
+		demir_rebake(DEMIR_BAKE_APPEARANCE, DEMIR_GROUP_HELPERS)
+
+	imgui_end()
 
 /atom/proc/demir_prepare_light_state()
 	return
@@ -164,6 +184,10 @@
 
 // Landmarks and mapping helpers are invisible in game. Draw them unlit and on top so they stay readable in dark areas.
 /atom/proc/demir_draw_unlit_on_top()
+	var/datum/demir/vanderlin/profile = demir_profile()
+	if(!profile.fullbright_helpers)
+		return
+
 	plane = ABOVE_LIGHTING_PLANE
 	var/image/unlit = image(icon, icon_state, dir = dir)
 	unlit.demir_emissive = TRUE
@@ -253,5 +277,7 @@
 
 /datum/demir/vanderlin/light(atom/target)
 	target.demir_apply_light()
+
+#undef DEMIR_GROUP_HELPERS
 
 #endif

@@ -15,6 +15,7 @@
 #define DEMIR_GROUP_UNDERFLOOR (DEMIR_GROUP_CABLES | DEMIR_GROUP_PIPES | DEMIR_GROUP_DISPOSALS)
 #define DEMIR_GROUP_FRILLS (1<<3)
 #define DEMIR_GROUP_POWER (1<<4)
+#define DEMIR_GROUP_HELPERS (1<<5)
 
 #define DEMIR_NODE_BLOCKERS list(/turf/closed, /obj/effect/spawner/structure/window)
 
@@ -454,6 +455,7 @@
 	var/show_disposals = TRUE
 	var/fade_underfloor = FALSE
 	var/power_all = TRUE
+	var/fullbright_helpers = FALSE
 
 	New()
 		..()
@@ -474,6 +476,8 @@
 		demir_define_group(DEMIR_GROUP_POWER, /turf/open/floor/circuit)
 		demir_define_group(DEMIR_GROUP_POWER, /obj/item/radio/intercom)
 		demir_define_group(DEMIR_GROUP_FRILLS, /turf/closed/wall/vampwall)
+		demir_define_group(DEMIR_GROUP_HELPERS, /obj/effect/landmark)
+		demir_define_group(DEMIR_GROUP_HELPERS, /obj/effect/mapping_helpers)
 
 		// Node routes avoid closed turfs. Pipes connect only on the same layer and color, so
 		// supply, scrubber and stacked pipes stay separate.
@@ -513,6 +517,11 @@
 		src.lighting = lit
 		// Every area reads the toggle, so this rebakes all lighting.
 		demir_rebake(DEMIR_BAKE_LIGHT)
+
+	var/bright = imgui_checkbox("Full bright map helpers", src.fullbright_helpers)
+	if(bright != src.fullbright_helpers)
+		src.fullbright_helpers = bright
+		demir_rebake(DEMIR_BAKE_APPEARANCE, DEMIR_GROUP_HELPERS)
 
 	imgui_separator("Under-floor")
 	var/cables = imgui_checkbox("Cables", src.show_cables)
@@ -614,6 +623,10 @@
 
 // Landmarks and mapping helpers are invisible in game. Draw them unlit and on top so they stay readable in dark areas.
 /atom/proc/demir_draw_unlit_on_top()
+	var/datum/demir/secondcity/profile = demir_profile()
+	if(!profile.fullbright_helpers)
+		return
+
 	plane = ABOVE_LIGHTING_PLANE
 	var/image/unlit = image(icon, icon_state, dir = dir)
 	unlit.demir_emissive = TRUE
@@ -898,5 +911,6 @@
 #undef DEMIR_GROUP_UNDERFLOOR
 #undef DEMIR_GROUP_FRILLS
 #undef DEMIR_GROUP_POWER
+#undef DEMIR_GROUP_HELPERS
 
 #endif
