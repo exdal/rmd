@@ -120,6 +120,7 @@ struct ObjectTreeOutput {
     find: Option<TreePath>,
     copy_path: Option<String>,
     reveal: Option<TypeId>,
+    collapse_all: bool,
 }
 
 #[derive(Default)]
@@ -349,6 +350,10 @@ impl ObjectTreePanel {
                             self.reveal = None;
                         }
                     });
+
+                if output.collapse_all {
+                    ui.with_current_state_storage(|mut storage| storage.clear());
+                }
             });
 
             if let Some(chosen) = output.chosen {
@@ -554,6 +559,9 @@ fn draw_type_row(
             }
             if ui.menu_item("Copy type path") {
                 output.copy_path = Some(node_id.clone());
+            }
+            if ui.menu_item("Collapse all") {
+                output.collapse_all = true;
             }
         }
 
