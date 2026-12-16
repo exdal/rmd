@@ -429,6 +429,7 @@ impl Session {
             document.start_journal();
             if is_modified {
                 document.mark_unsaved();
+                document.forget_disk_stamp();
             }
         }
     }

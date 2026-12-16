@@ -20,7 +20,7 @@ use crate::{
         },
     },
     environment::{
-        panel::{LoadPopup, draw_load_popup},
+        panel::{LoadNotice, LoadPopup, draw_load_popup},
         worker::LoadView,
     },
     session::Session,
@@ -198,6 +198,7 @@ impl UiState {
         if !ui.is_popup_open(CLOSE_MAP_POPUP) {
             session.set_active_document(id);
             self.close_focus = None;
+            self.close_error = None;
             ui.set_window_focus(Some(&format!("###viewport-{}", id.get())));
             ui.open_popup(CLOSE_MAP_POPUP);
         }
@@ -211,6 +212,10 @@ impl UiState {
             .is_some_and(|document| document.path.is_some() && !document.needs_initial_save());
 
         ui.text(format!("{title} has unsaved changes."));
+        if let Some(error) = &self.close_error {
+            ui.text_colored(SAVE_ERROR_COLOR, error);
+        }
+
         if self.close_queue.len() > 1 {
             ui.text_disabled(format!(
                 "{} more map(s) with unsaved changes are waiting to close.",
@@ -250,7 +255,7 @@ impl UiState {
                             self.close_queue.pop_front();
                             ui.close_current_popup();
                         },
-                        Err(e) => self.open_error = Some(e.to_string()),
+                        Err(e) => self.close_error = Some(e.to_string()),
                     }
                 },
                 None => {
@@ -462,7 +467,10 @@ impl UiState {
             Some(CoopNoticeChoice::Retry) => {
                 match session.retry_coop() {
                     Ok(()) => self.coop_notice.reset(),
-                    Err(error) => self.open_error = Some(error),
+                    Err(error) => {
+                        let codebase = session.environment_path().unwrap_or(Path::new(""));
+                        self.load_notice = Some(LoadNotice::failed("Retrying co-op", codebase, error));
+                    },
                 }
 
                 None

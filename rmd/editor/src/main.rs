@@ -9,6 +9,7 @@
 //!
 //! With no arguments the editor opens on its welcome page, which can open a codebase or a map.
 
+mod activity;
 mod app;
 mod bake;
 mod build_info;

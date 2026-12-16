@@ -8,7 +8,7 @@ use crate::{
     frontend::{ProfileReload, dialog::draw_keybind_preset_dialog},
     session::Session,
     settings::{
-        ObjectTreeFilterOptions, ObjectTreeSearchOptions, Settings,
+        AUTO_SAVE_MINUTES, ObjectTreeFilterOptions, ObjectTreeSearchOptions, Settings,
         keybind::{KeyBindings, KeybindAction},
     },
 };
@@ -283,6 +283,16 @@ fn draw_general_settings(ui: &Ui, settings: &mut Settings) {
     draw_section_heading(ui, "Saving");
     ui.checkbox("Sanitize variables", &mut settings.sanitize_vars_on_save);
     ui.set_item_tooltip("Leave out variables whose value matches the type's default when writing the map file");
+    ui.checkbox("Auto save", &mut settings.auto_save);
+    {
+        let _disabled = ui.begin_disabled_with_cond(!settings.auto_save);
+        let (min, max) = (*AUTO_SAVE_MINUTES.start() as i32, *AUTO_SAVE_MINUTES.end() as i32);
+        let mut minutes = settings.auto_save_minutes as i32;
+        ui.set_next_item_width(120.0 * dpi(ui));
+        if ui.input_int("Auto save interval (minutes)", &mut minutes) {
+            settings.auto_save_minutes = minutes.clamp(min, max) as u32;
+        }
+    }
 
     ui.separator();
     draw_section_heading(ui, "Windows");

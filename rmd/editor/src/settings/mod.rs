@@ -16,6 +16,7 @@ use paths::{absolute, settings_path};
 const MAX_RECENT: usize = 10;
 const DEFAULT_PREFERRED_EDITOR: &str = "code {root} --goto {file}:{line}:{column}";
 pub(crate) const DEFAULT_COOP_PORT: u16 = 3131;
+pub const AUTO_SAVE_MINUTES: std::ops::RangeInclusive<u32> = 1..=60;
 pub const UI_SCALE_PERCENT: std::ops::RangeInclusive<u32> = 50..=200;
 pub const FONT_SIZE: std::ops::RangeInclusive<u32> = 8..=40;
 pub const FONT_BRIGHTNESS_PERCENT: std::ops::RangeInclusive<u32> = 50..=200;
@@ -226,6 +227,8 @@ pub(crate) struct Settings {
     pub blame_depth: u32,
     pub check_for_updates: bool,
     pub sanitize_vars_on_save: bool,
+    pub auto_save: bool,
+    pub auto_save_minutes: u32,
     pub pinned_vars: Vec<String>,
     pub pinned_types: Vec<String>,
     pub coop: CoopSettings,
@@ -303,6 +306,8 @@ impl Default for Settings {
             blame_depth: 500,
             check_for_updates: true,
             sanitize_vars_on_save: false,
+            auto_save: false,
+            auto_save_minutes: 5,
             pinned_vars: Vec::new(),
             pinned_types: Vec::new(),
             coop: CoopSettings::default(),
@@ -345,6 +350,9 @@ impl Settings {
             .ui_scale_override_percent
             .map(|scale| scale.clamp(*UI_SCALE_PERCENT.start(), *UI_SCALE_PERCENT.end()));
         self.blame_depth = self.blame_depth.clamp(1, 10_000);
+        self.auto_save_minutes = self
+            .auto_save_minutes
+            .clamp(*AUTO_SAVE_MINUTES.start(), *AUTO_SAVE_MINUTES.end());
         self.font.size = self.font.size.clamp(*FONT_SIZE.start(), *FONT_SIZE.end());
         self.font.brightness_percent = self
             .font

@@ -6,11 +6,13 @@ use dmm::{Map, MapFormat, Size};
 use prefab::Prefab;
 
 use crate::{
+    activity::Activity,
     document::{MapDocument, command::Edit, grid::TileView},
     session::{
         Session,
         fixtures::{assert_render_cache_matches_rebuild, examples, flat_session},
     },
+    testing::TempDir,
     tool::Tool,
 };
 
@@ -284,6 +286,87 @@ fn save_all_writes_every_changed_map_with_a_file_and_names_one_that_needs_a_path
     assert!(session.state.document(second).unwrap().is_dirty());
     assert!(!unsaved.exists(), "a map that never had a file waits for Save As");
     let _ = std::fs::remove_file(saved);
+}
+
+#[test]
+fn auto_save_leaves_a_file_something_else_wrote_until_a_manual_save() {
+    let dir = TempDir::new("auto-save-changed");
+    let mut session = Session::new();
+    let [switched, untouched] = ["switched.dmm", "untouched.dmm"].map(|name| {
+        let path = dir.join(name);
+        std::fs::write(&path, "opened").unwrap();
+        let id = session
+            .state
+            .open_document(MapDocument::open(&path, Map::new(Size { x: 1, y: 1, z: 1 }), 1));
+        assert!(session.state.document_mut(id).unwrap().resize(2, 1, &[]));
+
+        (id, path)
+    });
+    std::fs::write(&switched.1, "written by a branch switch").unwrap();
+
+    assert_eq!(session.auto_save().error, None);
+
+    assert_eq!(
+        std::fs::read_to_string(&switched.1).unwrap(),
+        "written by a branch switch"
+    );
+    assert!(session.state.document(switched.0).unwrap().is_dirty());
+    assert!(!session.state.document(untouched.0).unwrap().is_dirty());
+
+    session.save_document(switched.0).unwrap();
+    assert!(session.state.document_mut(switched.0).unwrap().resize(3, 1, &[]));
+    session.auto_save();
+    assert!(!session.state.document(switched.0).unwrap().is_dirty());
+}
+
+#[test]
+fn saves_are_announced_once_with_how_many_maps_they_wrote() {
+    let dir = TempDir::new("save-activity");
+    let mut session = Session::new();
+    let ids = ["a.dmm", "b.dmm", "c.dmm"].map(|name| {
+        let path = dir.join(name);
+        std::fs::write(&path, "opened").unwrap();
+
+        session
+            .state
+            .open_document(MapDocument::open(&path, Map::new(Size { x: 1, y: 1, z: 1 }), 1))
+    });
+    let mark_unsaved = |session: &mut Session, count: usize| {
+        for id in &ids[..count] {
+            session.state.document_mut(*id).unwrap().mark_unsaved();
+        }
+    };
+    let saved = |maps: &str, is_auto| Activity::Saved {
+        maps: maps.to_owned(),
+        is_auto,
+    };
+
+    session.auto_save();
+    session.save_all();
+    assert!(session.activity.is_empty(), "nothing was written");
+
+    session.save_map().unwrap();
+    session.save_map().unwrap();
+    assert_eq!(session.activity.len(), 1, "saving again only refreshes the line");
+    assert_eq!(session.activity.back().unwrap().1, saved("c.dmm", false));
+
+    mark_unsaved(&mut session, 2);
+    session.save_all();
+    assert_eq!(session.activity.back().unwrap().1, saved("2 maps", false));
+
+    mark_unsaved(&mut session, 2);
+    std::fs::write(dir.join("a.dmm"), "written by a branch switch").unwrap();
+    session.auto_save();
+    let [.., (_, skipped), (_, written)] = session.activity.make_contiguous() else {
+        panic!("both results are announced");
+    };
+    assert_eq!(
+        *skipped,
+        Activity::AutoSaveSkipped {
+            maps: String::from("a.dmm")
+        }
+    );
+    assert_eq!(*written, saved("b.dmm", true));
 }
 
 #[test]

@@ -4,12 +4,12 @@ pub(crate) mod presence;
 
 use std::{env, iter};
 
-use dear_imgui_rs::{Condition, PopupQueryFlags, StyleColor, StyleVar, Ui, WindowFlags, sys};
+use dear_imgui_rs::{PopupQueryFlags, StyleColor, Ui, sys};
 use net::PeerId;
 use ui::widgets::{DialogButton, begin_centered_modal, dialog_buttons, dpi};
 
 use crate::{
-    coop::{Activity, Coop, CoopStatus, SharedState},
+    coop::{Coop, CoopStatus, SharedState},
     document::DocumentId,
     environment::panel::DIAGNOSTIC_WARNING_COLOR,
     frontend::dialog::{DIALOG_FIELD_WIDTH, MODAL_FLAGS, SAVE_ERROR_COLOR},
@@ -25,7 +25,8 @@ pub(crate) const STATUS_POPUP: &str = "Co-op unavailable##coop-status";
 
 pub(crate) const OUT_OF_DATE_POPUP: &str = "Map out of date##coop-out-of-date";
 
-const NICK_PLACEHOLDER: &str = "someone";
+// scary enough?
+pub(crate) const NICK_PLACEHOLDER: &str = "someone";
 
 const CONNECTED_COLOR: [f32; 4] = [0.45, 0.85, 0.45, 1.0];
 
@@ -38,12 +39,6 @@ const TAB_FILL_ALPHA: f32 = 0.45;
 const TAB_SWEEP_SPEED: f32 = 0.6;
 
 const TAB_SWEEP_WIDTH: f32 = 0.3;
-
-const NOTICE_SECONDS: f32 = 4.0;
-
-const NOTICE_FADE: f32 = 1.0;
-
-const NOTICE_INSET: f32 = 10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CoopDialogKind {
@@ -554,76 +549,6 @@ pub(crate) fn draw_coop_peers(ui: &Ui, coop: &Coop, following: Option<PeerId>) -
     clicked
 }
 
-pub(crate) fn draw_activity(ui: &Ui, coop: &Coop) -> bool {
-    let recent = coop
-        .activity
-        .iter()
-        .map(|(at, change)| (at.elapsed().as_secs_f32(), change))
-        .filter(|(age, _)| *age < NOTICE_SECONDS)
-        .collect::<Vec<_>>();
-    let Some((newest, _)) = recent.last() else {
-        return false;
-    };
-
-    let viewport = ui.main_viewport();
-    let (pos, size) = (viewport.work_pos(), viewport.work_size());
-    let inset = NOTICE_INSET * dpi(ui);
-    unsafe {
-        sys::igSetNextWindowPos(
-            sys::ImVec2 {
-                x: pos[0] + size[0] - inset,
-                y: pos[1] + size[1] - inset,
-            },
-            Condition::Always as i32,
-            sys::ImVec2 { x: 1.0, y: 1.0 },
-        );
-    }
-
-    let flags = WindowFlags::NO_DECORATION
-        | WindowFlags::NO_MOVE
-        | WindowFlags::NO_SAVED_SETTINGS
-        | WindowFlags::NO_DOCKING
-        | WindowFlags::NO_FOCUS_ON_APPEARING
-        | WindowFlags::ALWAYS_AUTO_RESIZE
-        | WindowFlags::NO_NAV
-        | WindowFlags::NO_INPUTS;
-    let _alpha = ui.push_style_var(StyleVar::Alpha(
-        ((NOTICE_SECONDS - newest) / NOTICE_FADE).clamp(0.0, 1.0),
-    ));
-    let _background = ui.push_style_color(StyleColor::WindowBg, ui.clone_style().color(StyleColor::PopupBg));
-    ui.window("##coop-activity").flags(flags).build(|| {
-        unsafe { sys::igBringWindowToDisplayFront(sys::igGetCurrentWindow()) };
-
-        for (index, (_, activity)) in recent.iter().enumerate() {
-            if index > 0 {
-                ui.spacing();
-            }
-
-            match activity {
-                Activity::Joined(info) => {
-                    ui.text_colored(peer_color(info.id), &info.nick);
-                    ui.same_line();
-                    ui.text_disabled("joined");
-                },
-                Activity::Left(info) => {
-                    ui.text_colored(peer_color(info.id), &info.nick);
-                    ui.same_line();
-                    ui.text_disabled("left");
-                },
-                Activity::Unshared { path, by, nick } => {
-                    ui.text_colored(peer_color(*by), nick.as_deref().unwrap_or(NICK_PLACEHOLDER));
-                    ui.same_line();
-                    ui.text_disabled("stopped sharing");
-                    ui.same_line();
-                    ui.text(path);
-                },
-            }
-        }
-    });
-
-    true
-}
-
 // the menu bar background moved toward the text color, so nicks stay readable in any theme
 fn menu_highlight(ui: &Ui, amount: f32) -> [f32; 4] {
     let mut color = ui.style_color(StyleColor::MenuBarBg);
@@ -635,7 +560,7 @@ fn menu_highlight(ui: &Ui, amount: f32) -> [f32; 4] {
     color
 }
 
-fn peer_color(id: PeerId) -> [f32; 4] {
+pub(crate) fn peer_color(id: PeerId) -> [f32; 4] {
     let hue = (id.0 as f32 * 0.618_034).fract() * 6.0;
     let x = 1.0 - (hue % 2.0 - 1.0).abs();
     let [r, g, b] = match hue as u32 {

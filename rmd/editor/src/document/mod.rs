@@ -24,6 +24,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    time::SystemTime,
 };
 
 use dmm::{Map, MapFormat, writer};
@@ -101,10 +102,29 @@ pub enum DocumentKind {
     Stash,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DiskStamp {
+    modified: SystemTime,
+    len: u64,
+}
+
+impl DiskStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+
+        Some(Self {
+            modified: metadata.modified().ok()?,
+            len: metadata.len(),
+        })
+    }
+}
+
 pub struct MapDocument {
     id: DocumentId,
     pub path: Option<PathBuf>,
     resolved_path: Option<PathBuf>,
+    /// The file as we last loaded or saved it
+    disk_stamp: Option<DiskStamp>,
     pub map: Grid,
     baseline: Map,
     format: MapFormat,
@@ -154,6 +174,7 @@ impl MapDocument {
             id: DocumentId::new(),
             path: None,
             resolved_path: None,
+            disk_stamp: None,
             map: Grid::from_map(&map),
             format: map.format,
             baseline: map,
@@ -282,6 +303,7 @@ impl MapDocument {
         let path = path.into();
         Self {
             resolved_path: Some(resolved_path(&path)),
+            disk_stamp: DiskStamp::read(&path),
             path: Some(path),
             ..Self::new(map, z)
         }
@@ -291,6 +313,7 @@ impl MapDocument {
         let path = path.into();
         Self {
             resolved_path: Some(resolved_path(&path)),
+            disk_stamp: DiskStamp::read(&path),
             path: Some(path),
             pending_write: true,
             ..Self::new(map, z)
@@ -303,6 +326,7 @@ impl MapDocument {
         let z = self.z.clamp(1, map.size.z.max(1));
         let replaced = Self {
             id: self.id,
+            disk_stamp: self.path.as_deref().and_then(DiskStamp::read),
             path: self.path.take(),
             resolved_path: self.resolved_path.take(),
             pending_write,
@@ -343,6 +367,18 @@ impl MapDocument {
 
     pub fn is_dirty(&self) -> bool {
         self.needs_initial_save || self.pending_write || self.history.is_dirty()
+    }
+
+    /// Something else changed or removed the file since we last loaded or saved it
+    pub fn is_changed_on_disk(&self) -> bool {
+        let current = self.path.as_deref().and_then(DiskStamp::read);
+
+        current.is_none() || current != self.disk_stamp
+    }
+
+    /// Auto save leaves the file alone until a manual save
+    pub fn forget_disk_stamp(&mut self) {
+        self.disk_stamp = None;
     }
 
     pub fn needs_initial_save(&self) -> bool {
@@ -869,6 +905,7 @@ impl MapDocument {
         // unsanitized, so the next save compares against what the tiles hold
         self.baseline = exported;
         self.format = format;
+        self.disk_stamp = DiskStamp::read(&path);
         self.set_path(path);
         self.needs_initial_save = false;
         self.pending_write = false;

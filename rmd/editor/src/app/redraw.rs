@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::{path::Path, time::Instant};
 
 use dear_imgui_rs::Context;
 use render::{MapViewFrame, PickRequest, PickResult, Renderer};
@@ -13,7 +13,10 @@ use super::{
 };
 use crate::{
     document::DocumentId,
-    environment::worker::{Job, Loader},
+    environment::{
+        panel::LoadNotice,
+        worker::{Job, Loader},
+    },
     frontend::{UiOutput, UiState},
     session::Session,
     settings::{Settings, keybind::KeybindPreset},
@@ -128,7 +131,8 @@ fn sync_title_and_textures(
         *uploaded_texture_revision = Some(session.texture_revision());
         if let Err(e) = renderer.set_textures(&session.textures) {
             log::error!("{e}");
-            ui.set_open_error(Some(e.to_string()));
+            let codebase = session.environment_path().unwrap_or(Path::new(""));
+            ui.set_load_notice(Some(LoadNotice::failed("Loading textures", codebase, e.to_string())));
         }
     }
 }

@@ -17,9 +17,14 @@ use crate::{
 };
 
 #[derive(Debug, Default, PartialEq, Eq)]
+pub struct AutoSaveOutcome {
+    pub error: Option<(PathBuf, String)>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct SaveAllOutcome {
     pub needs_path: Option<DocumentId>,
-    pub error: Option<String>,
+    pub error: Option<(PathBuf, String)>,
 }
 
 impl Session {
@@ -354,29 +359,82 @@ impl Session {
             .is_some_and(|document| document.path.is_some() && !document.needs_initial_save())
     }
 
+    pub fn auto_save(&mut self) -> AutoSaveOutcome {
+        let mut outcome = AutoSaveOutcome::default();
+        let mut saved = Vec::new();
+        let mut skipped = Vec::new();
+        for id in self.state.document_ids() {
+            let Some(document) = self.state.document(id).filter(|document| document.is_dirty()) else {
+                continue;
+            };
+
+            let Some(path) = document.path.clone().filter(|_| !document.needs_initial_save()) else {
+                continue;
+            };
+
+            let title = document.title();
+            // only a manual save may replace what something else wrote
+            if document.is_changed_on_disk() {
+                skipped.push(title);
+                continue;
+            }
+
+            if self.git_state(id).is_some_and(|state| state.unmerged_on_disk) {
+                continue;
+            }
+
+            if self.is_coop_shared_file(&path) && self.coop_shared_map_path(id).is_none() {
+                continue;
+            }
+
+            match self.save_document(id) {
+                Ok(()) => saved.push(title),
+                Err(error) => {
+                    outcome.error.get_or_insert_with(|| (path, error.to_string()));
+                },
+            }
+        }
+
+        self.record_auto_save_skipped(&skipped);
+        self.record_saved(&saved, true);
+
+        outcome
+    }
+
     pub fn save_map(&mut self) -> std::io::Result<()> {
         let Some(id) = self.state.active() else {
             return Err(std::io::Error::other("no map is open"));
         };
 
-        self.save_document(id)
+        self.save_document(id)?;
+        self.record_active_saved();
+
+        Ok(())
     }
 
     pub fn save_all(&mut self) -> SaveAllOutcome {
         let mut outcome = SaveAllOutcome::default();
+        let mut saved = Vec::new();
         for id in self.state.document_ids() {
             let Some(document) = self.state.document(id).filter(|document| document.is_dirty()) else {
                 continue;
             };
-            if document.path.is_none() || document.needs_initial_save() {
+
+            let Some(path) = document.path.clone().filter(|_| !document.needs_initial_save()) else {
                 outcome.needs_path.get_or_insert(id);
                 continue;
-            }
+            };
+
             let title = document.title();
-            if let Err(error) = self.save_document(id) {
-                outcome.error.get_or_insert_with(|| format!("{title}: {error}"));
+            match self.save_document(id) {
+                Ok(()) => saved.push(title),
+                Err(error) => {
+                    outcome.error.get_or_insert_with(|| (path, error.to_string()));
+                },
             }
         }
+
+        self.record_saved(&saved, false);
 
         outcome
     }
@@ -390,7 +448,16 @@ impl Session {
             return Err(std::io::Error::other("no map is open"));
         };
 
-        self.write_document(id, Some((path, format)))
+        self.write_document(id, Some((path, format)))?;
+        self.record_active_saved();
+
+        Ok(())
+    }
+
+    fn record_active_saved(&mut self) {
+        if let Some(title) = self.state.active_document().map(MapDocument::title) {
+            self.record_saved(&[title], false);
+        }
     }
 
     fn write_document(&mut self, id: DocumentId, target: Option<(&Path, MapFormat)>) -> io::Result<()> {

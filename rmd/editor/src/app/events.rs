@@ -193,6 +193,7 @@ impl ApplicationHandler for App {
                     let status = Status {
                         is_busy: was_busy || is_busy,
                         is_hidden,
+                        wake_at: self.poll_auto_save(Instant::now()),
                     };
                     self.schedule_frame(event_loop, frame_start, redraw.demand, status);
                 }

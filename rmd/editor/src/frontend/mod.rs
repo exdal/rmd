@@ -14,9 +14,10 @@ use render::{AdapterInfo, Camera, GuideLine, MapViewInteraction, MapViewRect};
 use ui::theme::Themes;
 
 use crate::{
+    activity::draw_activity,
     app::{external_editor::SourceLocation, pacing::FrameDemand, update::UpdateCheck},
     bake::panel::RuntimesPanel,
-    coop::panel::{CoopDialog, comment::CommentDraft, draw_activity, notice::CoopNotice, presence::FollowedView},
+    coop::panel::{CoopDialog, comment::CommentDraft, notice::CoopNotice, presence::FollowedView},
     dm_ui::panel::DmUi,
     document::{
         DocumentId,
@@ -257,6 +258,7 @@ pub struct UiState {
     pub(crate) tile_fill: Option<TileFillPaths>,
     pub(crate) save_dialog: Option<SaveDialog>,
     pub(crate) close_queue: VecDeque<DocumentId>,
+    pub(crate) close_error: Option<String>,
     pub(crate) close_focus: Option<CloseFocus>,
     pub(crate) edit_command: Option<EditCommand>,
     pub(crate) pending_conflict_reload: Option<DocumentId>,
@@ -269,7 +271,6 @@ pub struct UiState {
     pub(crate) welcome_map_filter: String,
     pub(crate) welcome_maps_expanded: bool,
     pub(crate) welcome_map_selection: welcome_selection::MapSelection,
-    pub(crate) open_error: Option<String>,
     pub(crate) load_window: WindowKey,
     pub(crate) load_notice: Option<LoadNotice>,
     pub(crate) diagnostics: DiagnosticsState,
@@ -344,6 +345,7 @@ impl UiState {
             tile_fill: None,
             save_dialog: None,
             close_queue: VecDeque::new(),
+            close_error: None,
             close_focus: None,
             edit_command: None,
             pending_conflict_reload: None,
@@ -356,7 +358,6 @@ impl UiState {
             welcome_map_filter: String::new(),
             welcome_maps_expanded: false,
             welcome_map_selection: welcome_selection::MapSelection::default(),
-            open_error: None,
             load_window,
             load_notice: None,
             diagnostics: DiagnosticsState::default(),
@@ -387,10 +388,6 @@ impl UiState {
         let mut raised = self.demand.get();
         raised.raise(demand);
         self.demand.set(raised);
-    }
-
-    pub fn set_open_error(&mut self, error: Option<String>) {
-        self.open_error = error;
     }
 
     pub fn reset_coop_notice(&mut self) {
@@ -431,6 +428,10 @@ impl UiState {
 
     pub fn request_exit(&mut self) {
         self.exit_requested = true;
+    }
+
+    pub fn is_confirming_close(&self) -> bool {
+        self.exit_requested || !self.close_queue.is_empty()
     }
 
     pub fn request_refit(&mut self, id: Option<DocumentId>) {
@@ -563,9 +564,7 @@ impl UiState {
 
         self.draw_map_dialogs(ui, session, &menu);
         let coop_open = self.draw_coop_dialogs(ui, session, settings, loading, menu.coop_dialog);
-        if let Some(coop) = session.coop()
-            && draw_activity(ui, coop)
-        {
+        if draw_activity(ui, session) {
             self.raise_demand(FrameDemand::Full);
         }
 

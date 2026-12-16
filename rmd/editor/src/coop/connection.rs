@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     mem,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
@@ -10,7 +10,7 @@ use std::{
 
 use net::{Client, CodebaseId, Event, PasswordHash, Server, ServerConfig};
 
-use super::{Coop, CoopConnection, CoopStatus, Prepared, SharedState};
+use super::{ActivityLog, Coop, CoopConnection, CoopStatus, Prepared, SharedState};
 use crate::{environment::Environment, session::Session, tool::Tool};
 
 impl Session {
@@ -69,7 +69,7 @@ impl Session {
             stopping_server: None,
             comments: BTreeMap::new(),
             shared_maps: BTreeMap::new(),
-            activity: VecDeque::new(),
+            activity: ActivityLog::new(),
             following: None,
             prepared: mpsc::channel(),
             client: Some(client),

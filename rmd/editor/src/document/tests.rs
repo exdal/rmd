@@ -14,6 +14,7 @@ use crate::{
         patch,
     },
     focus::AreaFocus,
+    testing::TempDir,
     tool::RegionSelectionMode,
 };
 
@@ -941,6 +942,46 @@ fn export_matches_what_save_writes() {
 
     assert_eq!(fs::read_to_string(&target).unwrap(), exported);
     let _ = fs::remove_file(&target);
+}
+
+#[test]
+fn a_file_written_by_something_else_counts_as_changed_until_saved_over() {
+    let dir = TempDir::new("changed-on-disk");
+    let path = dir.join("map.dmm");
+    fs::write(&path, "opened").unwrap();
+    let mut document = MapDocument::open(&path, shared_tile_map(), 1);
+    assert!(!document.is_changed_on_disk());
+
+    fs::write(&path, "written by a branch switch").unwrap();
+    assert!(document.is_changed_on_disk());
+
+    document.save().unwrap();
+    assert!(!document.is_changed_on_disk());
+}
+
+#[test]
+fn a_deleted_file_counts_as_changed() {
+    let dir = TempDir::new("deleted-on-disk");
+    let path = dir.join("map.dmm");
+    fs::write(&path, "opened").unwrap();
+    let document = MapDocument::open(&path, shared_tile_map(), 1);
+
+    fs::remove_file(&path).unwrap();
+
+    assert!(document.is_changed_on_disk());
+}
+
+#[test]
+fn reloading_a_map_accepts_the_file_now_on_disk() {
+    let dir = TempDir::new("reloaded-from-disk");
+    let path = dir.join("map.dmm");
+    fs::write(&path, "opened").unwrap();
+    let mut document = MapDocument::open(&path, shared_tile_map(), 1);
+    fs::write(&path, "written by a branch switch").unwrap();
+
+    document.replace_map(shared_tile_map(), false);
+
+    assert!(!document.is_changed_on_disk());
 }
 
 #[test]

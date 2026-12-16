@@ -11,6 +11,7 @@ use render::{FrameUpdate, LightingUpdate, texture::TextureCatalog};
 use vm::bake::{Bake, Highlight};
 
 use crate::{
+    activity::ActivityLog,
     bake::{self, session::LoggedFault, worker::Baker},
     coop::Coop,
     document::{DocumentId, state::EditorState},
@@ -102,6 +103,7 @@ pub struct Session {
     pub(crate) node_edit: Option<NodeEditState>,
     pub(crate) identical: Option<IdenticalCache>,
     pub(crate) coop: Option<Coop>,
+    pub(crate) activity: ActivityLog,
     pub(crate) region_state: RegionState,
     pub(crate) builtins: Builtins,
 }
@@ -150,6 +152,7 @@ impl Session {
             node_edit: None,
             identical: None,
             coop: None,
+            activity: ActivityLog::new(),
             region_state: RegionState::default(),
             builtins: Builtins::default(),
         }

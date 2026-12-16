@@ -1,4 +1,5 @@
 mod args;
+mod auto_save;
 mod crash;
 mod dialog;
 mod events;
@@ -58,6 +59,7 @@ use crate::{
 #[cfg(target_os = "windows")]
 use crate::settings::paths::log_path;
 use args::{parse_arguments, usage};
+use auto_save::AutoSaver;
 use dialog::show_error;
 use external_editor::SourceLocation;
 use pacing::{FrameDemand, FramePacer, NextFrame, Status};
@@ -200,6 +202,7 @@ pub(crate) fn run() -> ExitCode {
         window: None,
         is_revealed: false,
         pacer: FramePacer::default(),
+        auto_saver: AutoSaver::default(),
         is_occluded: false,
     };
 
@@ -326,6 +329,7 @@ struct App {
     window: Option<Arc<Window>>,
     is_revealed: bool,
     pacer: FramePacer,
+    auto_saver: AutoSaver,
     is_occluded: bool,
 }
 
@@ -464,7 +468,6 @@ impl App {
             return;
         }
 
-        self.ui.set_open_error(None);
         self.ui.set_load_notice(None);
         self.pending_map = None;
         self.loader.start(match resolved {
@@ -548,14 +551,15 @@ impl App {
 
         let report = self.session.apply_codebase(*loaded);
         self.settings.record_codebase(&path);
-        self.ui.set_open_error(None);
         self.ui.set_load_notice(None);
         self.ui.set_codebase_report(report);
 
         if mem::take(&mut self.retry_coop_after_load) && self.session.coop().is_some() {
             match self.session.retry_coop() {
                 Ok(()) => self.ui.reset_coop_notice(),
-                Err(error) => self.ui.set_open_error(Some(error)),
+                Err(error) => self
+                    .ui
+                    .set_load_notice(Some(LoadNotice::failed("Retrying co-op", &path, error))),
             }
         }
 
@@ -618,7 +622,6 @@ impl App {
                 if self.pending_share.take_if(|pending| *pending == path).is_some() {
                     self.session.share_coop_file(&path);
                 }
-                self.ui.set_open_error(None);
                 self.ui.set_load_notice(None);
                 self.ui
                     .set_map_report(fs::canonicalize(&path).unwrap_or_else(|_| path.clone()), report);
@@ -634,7 +637,6 @@ impl App {
                 self.queued_maps.clear();
                 self.pending_reload = None;
                 self.pending_share = None;
-                self.ui.set_open_error(Some(error.clone()));
                 self.ui.set_load_notice(None);
                 match job {
                     Job::Codebase { path, .. } => {

@@ -31,6 +31,7 @@ pub enum NextFrame {
 pub struct Status {
     pub is_busy: bool,
     pub is_hidden: bool,
+    pub wake_at: Option<Instant>,
 }
 
 #[derive(Debug, Default)]
@@ -53,7 +54,7 @@ impl FramePacer {
 
         let throttled = (demand == FrameDemand::Throttled).then(|| frame_start + THROTTLED_INTERVAL);
         let busy = status.is_busy.then(|| now + BUSY_INTERVAL);
-        match throttled.into_iter().chain(busy).min() {
+        match throttled.into_iter().chain(busy).chain(status.wake_at).min() {
             Some(at) => NextFrame::At(at),
             None => NextFrame::OnEvent,
         }
@@ -67,10 +68,12 @@ mod tests {
     const IDLE: Status = Status {
         is_busy: false,
         is_hidden: false,
+        wake_at: None,
     };
     const BUSY: Status = Status {
         is_busy: true,
         is_hidden: false,
+        wake_at: None,
     };
 
     fn pacer_with_activity_at(at: Instant) -> FramePacer {
@@ -177,6 +180,7 @@ mod tests {
         let hidden = |is_busy| Status {
             is_busy,
             is_hidden: true,
+            wake_at: None,
         };
 
         assert_eq!(
@@ -187,6 +191,25 @@ mod tests {
             pacer.next(start, start, FrameDemand::Throttled, hidden(true)),
             NextFrame::At(start + BUSY_INTERVAL)
         );
+    }
+
+    #[test]
+    fn a_wake_up_time_ends_the_wait_even_when_hidden() {
+        let start = Instant::now();
+        let wake_at = start + Duration::from_secs(60);
+
+        for is_hidden in [false, true] {
+            let status = Status {
+                is_hidden,
+                wake_at: Some(wake_at),
+                ..IDLE
+            };
+
+            assert_eq!(
+                FramePacer::default().next(start, start, FrameDemand::Idle, status),
+                NextFrame::At(wake_at)
+            );
+        }
     }
 
     #[test]

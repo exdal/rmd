@@ -13,6 +13,7 @@ use ui::{
 use super::{KEYBIND_PRESET_POPUP, TRUST_POPUP, draw_keybind_preset_dialog};
 use crate::{
     document::{DocumentId, MapDocument},
+    environment::panel::LoadNotice,
     frontend::{UiState, fixtures::button_centers},
     session::Session,
     settings::Settings,
@@ -359,10 +360,65 @@ fn a_failed_save_keeps_the_confirmation_and_map_open() {
     app.close_tab(id);
     app.click(app.close_buttons[2]);
     assert!(app.close_open);
-    assert!(app.state.open_error.is_some());
+    assert!(app.state.close_error.is_some());
     assert!(app.session.state.document(id).unwrap().is_dirty());
     app.assert_selected_map(id);
     app.escape();
+}
+
+#[test]
+fn saving_shows_a_notice_without_a_co_op_session() {
+    let _guard = CONTEXT_LOCK.lock().unwrap();
+    let dir = TempDir::new("save-notice");
+    let mut app = CloseUi::new();
+    let id = app.add_map(dir.join("map.dmm"), true, false);
+    app.select(id);
+    // SAFETY: the test owns the current context and its rendered windows.
+    let is_shown = || unsafe {
+        let notice = sys::igFindWindowByName(c"##activity".as_ptr());
+        !notice.is_null() && (*notice).Active
+    };
+    assert!(!is_shown());
+
+    for down in [true, false] {
+        for key in [Key::ModCtrl, Key::S] {
+            app.context.io_mut().add_key_event(key, down);
+        }
+        app.step();
+    }
+    app.settle();
+
+    assert!(!app.session.state.document(id).unwrap().is_dirty());
+    assert!(is_shown());
+}
+
+#[test]
+fn a_failed_save_all_shows_which_map_and_why() {
+    let _guard = CONTEXT_LOCK.lock().unwrap();
+    let dir = TempDir::new("save-all-failure");
+    let mut app = CloseUi::new();
+    let id = app.add_map(dir.path(), true, false);
+    app.select(id);
+
+    for down in [true, false] {
+        for key in [Key::ModCtrl, Key::ModShift, Key::S] {
+            app.context.io_mut().add_key_event(key, down);
+        }
+        app.step();
+    }
+    app.settle();
+
+    let Some(LoadNotice::Failed { path, message, .. }) = &app.state.load_notice else {
+        panic!("the failure is shown");
+    };
+    assert_eq!(*path, dir.path().display().to_string());
+    assert!(!message.is_empty());
+    // SAFETY: the test owns the current context and its rendered windows.
+    unsafe {
+        let popup = sys::igFindWindowByName(c"###load".as_ptr());
+        assert!(!popup.is_null() && (*popup).Active);
+    }
+    assert!(app.session.state.document(id).unwrap().is_dirty());
 }
 
 #[test]
