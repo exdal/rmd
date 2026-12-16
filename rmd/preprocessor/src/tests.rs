@@ -58,6 +58,35 @@ fn indent_errors(source: &str) -> Vec<String> {
 }
 
 #[test]
+fn pragma_optimize_is_checked_like_byond() {
+    for (arguments, expected) in [
+        ("** off", None),
+        ("** on", None),
+        ("**off // comment", None),
+        ("**, ** off", None),
+        ("** off extra", None),
+        ("", Some("expected optimizable operators or keywords")),
+        ("off", Some("expected optimizable operators or keywords")),
+        ("* off", Some("expected optimizable operators or keywords")),
+        ("**", Some("expected on or off")),
+        ("** OFF", Some("expected on or off")),
+        ("** 0", Some("expected on or off")),
+    ] {
+        let source = format!("#pragma optimize {arguments}\nafter");
+        let (rendered, errors) = pp_with_errors(&[("a.dm", source)]);
+
+        assert!(rendered.contains("after"), "{arguments}: {rendered}");
+        match expected {
+            Some(message) => assert!(
+                errors.len() == 1 && errors[0].contains(message),
+                "{arguments}: {errors:?}"
+            ),
+            None => assert!(errors.is_empty(), "{arguments}: {errors:?}"),
+        }
+    }
+}
+
+#[test]
 fn nested_pragmas_restore_overrides_and_defaults() {
     let (_, errors) = pp_with_errors(&[(
         "a.dm",

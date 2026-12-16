@@ -63,6 +63,25 @@ impl<'a> Preprocessor<'a> {
 
                 return;
             },
+            Some("optimize") => {
+                // only checked, there is no `**` shortcut to turn off here
+                let operators = arguments
+                    .iter()
+                    .take_while(|arg| matches!(arg.token, Token::Pow | Token::Comma))
+                    .count();
+                let state = arguments.get(operators).and_then(|arg| arg.token.word());
+                if operators == 0 {
+                    self.diagnose(
+                        Code::BadDirective,
+                        raw.location,
+                        "expected optimizable operators or keywords",
+                    );
+                } else if !matches!(state, Some("on" | "off")) {
+                    self.diagnose(Code::BadDirective, raw.location, "expected on or off");
+                }
+
+                return;
+            },
             _ => {},
         }
 
