@@ -1,4 +1,5 @@
 mod args;
+mod auto_save;
 mod crash;
 mod dialog;
 mod events;
@@ -58,6 +59,7 @@ use crate::{
 #[cfg(target_os = "windows")]
 use crate::settings::paths::log_path;
 use args::{parse_arguments, usage};
+use auto_save::AutoSaver;
 use dialog::show_error;
 use external_editor::SourceLocation;
 use pacing::{FrameDemand, FramePacer, NextFrame, Status};
@@ -200,6 +202,7 @@ pub(crate) fn run() -> ExitCode {
         window: None,
         is_revealed: false,
         pacer: FramePacer::default(),
+        auto_saver: AutoSaver::default(),
         is_occluded: false,
     };
 
@@ -326,6 +329,7 @@ struct App {
     window: Option<Arc<Window>>,
     is_revealed: bool,
     pacer: FramePacer,
+    auto_saver: AutoSaver,
     is_occluded: bool,
 }
 

@@ -1,12 +1,16 @@
 use std::{thread, time::Duration};
 
-use dear_imgui_rs::sys;
+use dear_imgui_rs::{MouseButton, sys};
 use ui::theme;
 use winit::event::WindowEvent;
 
 use super::*;
 use super::{args::Arguments, events::is_input, redraw::settle_appearing_windows};
-use crate::{document::grid::TileView, environment::worker};
+use crate::{
+    document::{MapDocument, grid::TileView},
+    environment::worker,
+    testing::TempDir,
+};
 
 fn headless_editor() -> App {
     let mut imgui = Context::create();
@@ -50,6 +54,7 @@ fn headless_editor() -> App {
         window: None,
         is_revealed: false,
         pacer: FramePacer::default(),
+        auto_saver: AutoSaver::default(),
         is_occluded: false,
     }
 }
@@ -76,6 +81,7 @@ fn headless_frame(app: &mut App, now: Instant, load: Option<&worker::LoadView>) 
         Status {
             is_busy: load.is_some() || app.is_busy(),
             is_hidden: false,
+            wake_at: None,
         },
     )
 }
@@ -512,4 +518,107 @@ fn a_codebase_calling_external_libraries_waits_for_a_trust_decision() {
         loaded: Box::new(loaded_codebase_calling_external_libraries()),
     });
     assert!(app.pending_trust.is_none(), "a declined codebase is not asked again");
+}
+
+fn editor_with_unsaved_map(dir: &TempDir) -> (App, PathBuf, DocumentId) {
+    let mut app = headless_editor();
+    app.settings.auto_save = true;
+    let path = dir.join("map.dmm");
+    fs::write(&path, "opened").unwrap();
+    let map = dmm::Map::new(dmm::Size { x: 1, y: 1, z: 1 });
+    let id = app.session.state.open_document(MapDocument::open(&path, map, 1));
+    assert!(app.session.state.document_mut(id).unwrap().resize(2, 1, &[]));
+
+    (app, path, id)
+}
+
+#[test]
+fn auto_save_waits_for_the_interval_and_counts_from_the_first_unsaved_change() {
+    let _guard = ui::testing::CONTEXT_LOCK.lock().unwrap();
+    let dir = TempDir::new("auto-save-interval");
+    let (mut app, path, id) = editor_with_unsaved_map(&dir);
+    let start = Instant::now();
+    let due = start + Duration::from_secs(5 * 60);
+
+    assert_eq!(app.poll_auto_save(start), Some(due));
+    assert_eq!(app.poll_auto_save(due - Duration::from_secs(1)), Some(due));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "opened");
+
+    app.poll_auto_save(due);
+    assert_ne!(fs::read_to_string(&path).unwrap(), "opened");
+    assert_eq!(app.poll_auto_save(due), None, "nothing is left to save");
+
+    let edited = due + Duration::from_secs(60 * 60);
+    assert!(app.session.state.document_mut(id).unwrap().resize(3, 1, &[]));
+    assert_eq!(app.poll_auto_save(edited), Some(edited + Duration::from_secs(5 * 60)));
+}
+
+#[test]
+fn auto_save_does_nothing_while_turned_off() {
+    let _guard = ui::testing::CONTEXT_LOCK.lock().unwrap();
+    let dir = TempDir::new("auto-save-off");
+    let (mut app, path, _) = editor_with_unsaved_map(&dir);
+    app.settings.auto_save = false;
+    let start = Instant::now();
+
+    assert_eq!(app.poll_auto_save(start), None);
+    assert_eq!(app.poll_auto_save(start + Duration::from_secs(60 * 60)), None);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "opened");
+}
+
+#[test]
+fn auto_save_holds_off_during_a_close_prompt_or_a_drag() {
+    let _guard = ui::testing::CONTEXT_LOCK.lock().unwrap();
+    let dir = TempDir::new("auto-save-blocked");
+    let (mut app, path, id) = editor_with_unsaved_map(&dir);
+    let start = Instant::now();
+    app.poll_auto_save(start);
+    let due = start + Duration::from_secs(5 * 60);
+    let retry = Some(due + Duration::from_secs(1));
+
+    app.ui.exit_requested = true;
+    assert_eq!(app.poll_auto_save(due), retry);
+    app.ui.exit_requested = false;
+
+    app.ui.close_queue.push_back(id);
+    assert_eq!(app.poll_auto_save(due), retry);
+    app.ui.close_queue.clear();
+
+    for held in [true, false] {
+        let imgui = app.imgui.as_mut().unwrap();
+        imgui.io_mut().add_mouse_button_event(MouseButton::Left, held);
+        headless_frame(&mut app, due, None);
+        if held {
+            assert_eq!(app.poll_auto_save(due), retry);
+            assert_eq!(fs::read_to_string(&path).unwrap(), "opened");
+        }
+    }
+
+    app.poll_auto_save(due);
+    assert_ne!(fs::read_to_string(&path).unwrap(), "opened");
+}
+
+#[test]
+fn a_repeated_auto_save_failure_is_shown_once() {
+    let _guard = ui::testing::CONTEXT_LOCK.lock().unwrap();
+    let dir = TempDir::new("auto-save-failure");
+    let (mut app, path, _) = editor_with_unsaved_map(&dir);
+    let set_read_only = |read_only| {
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(read_only);
+        fs::set_permissions(&path, permissions).unwrap();
+    };
+    set_read_only(true);
+    let start = Instant::now();
+    app.poll_auto_save(start);
+    let first = start + Duration::from_secs(5 * 60);
+
+    app.poll_auto_save(first);
+    assert!(app.ui.load_notice.is_some());
+
+    app.ui.set_load_notice(None);
+    app.poll_auto_save(first + Duration::from_secs(5 * 60));
+    assert!(app.ui.load_notice.is_none());
+
+    set_read_only(false);
 }

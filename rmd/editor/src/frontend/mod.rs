@@ -433,6 +433,10 @@ impl UiState {
         self.exit_requested = true;
     }
 
+    pub fn is_confirming_close(&self) -> bool {
+        self.exit_requested || !self.close_queue.is_empty()
+    }
+
     pub fn request_refit(&mut self, id: Option<DocumentId>) {
         if let Some(view) = id.and_then(|id| self.map_views.get_mut(&id)) {
             view.refit = true;

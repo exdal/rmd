@@ -18,7 +18,7 @@ use crate::{
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AutoSaveOutcome {
-    pub error: Option<String>,
+    pub error: Option<(PathBuf, String)>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -366,9 +366,9 @@ impl Session {
                 continue;
             };
 
-            if document.path.is_none() || document.needs_initial_save() {
+            let Some(path) = document.path.clone().filter(|_| !document.needs_initial_save()) else {
                 continue;
-            }
+            };
 
             // only a manual save may replace what something else wrote
             if document.is_changed_on_disk() {
@@ -379,17 +379,12 @@ impl Session {
                 continue;
             }
 
-            if document
-                .path
-                .as_deref()
-                .is_some_and(|file| self.is_coop_shared_file(file) && self.coop_shared_map_path(id).is_none())
-            {
+            if self.is_coop_shared_file(&path) && self.coop_shared_map_path(id).is_none() {
                 continue;
             }
 
-            let title = document.title();
             if let Err(error) = self.save_document(id) {
-                outcome.error.get_or_insert_with(|| format!("{title}: {error}"));
+                outcome.error.get_or_insert_with(|| (path, error.to_string()));
             }
         }
 
