@@ -290,6 +290,12 @@
 	if(isnull(wall_integrity))
 		wall_integrity = max_integrity
 
+// Initialize() sets this too. Without it barricades and streetlights look broken.
+/obj/demir_prepare_state()
+	..()
+	if(isnull(obj_integrity))
+		obj_integrity = max_integrity
+
 /obj/machinery/atmospherics/demir_prepare_state()
 	..()
 	if(pipe_flags & PIPING_CARDINAL_AUTONORMALIZE)
@@ -306,6 +312,13 @@
 // The bake computes the lightmap, so set_light() only stores its values on the atom.
 /atom/update_light()
 	return
+
+// Doors block with a render step that Initialize() sets up. Without it the editor draws the icon's default state.
+/atom/movable/update_emissive_block()
+	if(blocks_emissive == EMISSIVE_BLOCK_UNIQUE)
+		return fast_emissive_blocker(src)
+
+	return ..()
 
 // TGMC declares this proc without a body, so give it an explicit one.
 /atom/update_icon_state()
@@ -433,6 +446,15 @@
 	nodes.len = device_type
 	atmosinit()
 
+// Icon states often need Initialize(), like an ammo rack's contents, so only the overlays update here.
+/obj/structure/demir_bake_appearance()
+	. = ..()
+	update_appearance(UPDATE_OVERLAYS)
+
+// Its update_icon() also updates the minimap, which a bake doesn't have.
+/obj/structure/campaign_objective/demir_bake_appearance()
+	return demir_bake_smoothing()
+
 /obj/structure/cable
 	var/demir_is_bake_target = FALSE
 
@@ -453,6 +475,14 @@
 
 /obj/structure/closet/demir_bake_appearance()
 	update_appearance()
+
+/obj/structure/barricade/demir_bake_appearance()
+	update_appearance(UPDATE_ICON_STATE)
+	return ..()
+
+/obj/structure/extinguisher_cabinet/demir_bake_appearance()
+	update_appearance(UPDATE_ICON_STATE)
+	return ..()
 
 /obj/item/flashlight/demir_bake_appearance()
 	update_icon()
