@@ -871,17 +871,11 @@ impl Generator {
                 self.emit_register(object);
                 self.emit_register(value);
             },
-            IrNode::SetIndex {
-                object,
-                index,
-                value,
-                conditional,
-            } => {
+            IrNode::SetIndex { object, index, value } => {
                 let object = state.register(*object)?;
                 let index = state.register(*index)?;
                 let value = state.register(*value)?;
                 self.emit_op(Op::SetIndex);
-                self.emit_bool(*conditional);
                 self.emit_register(object);
                 self.emit_register(index);
                 self.emit_register(value);

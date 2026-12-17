@@ -950,6 +950,10 @@ impl<'a> IrModuleBuilder<'a> {
     }
 
     fn lower_expr(&mut self, id: ExpressionId) -> IrNodeId {
+        self.at_expr(id, |lowering| lowering.lower_expr_inner(id))
+    }
+
+    fn at_expr(&mut self, id: ExpressionId, lower: impl FnOnce(&mut Self) -> IrNodeId) -> IrNodeId {
         if self.depth >= 256 {
             return self.emit_instr(IrNode::Trap {
                 reason: "expression nesting exceeds 256".into(),
@@ -959,7 +963,7 @@ impl<'a> IrModuleBuilder<'a> {
         self.depth += 1;
         let outer = self.line;
         self.line = self.ast.expression_line_near(id, &mut self.line_hint).or(outer);
-        let value = self.lower_expr_inner(id);
+        let value = lower(self);
         // a statement's own nodes, like the branch on its condition, take its last expression's line
         self.line = outer.or(self.line);
         self.depth -= 1;
@@ -1076,28 +1080,11 @@ impl<'a> IrModuleBuilder<'a> {
                 true_expr,
                 false_expr,
             }) => return self.ternary(*condition, *true_expr, *false_expr),
-            Some(Expression::Field { object, name, access }) => {
-                let object = self.lower_expr(*object);
-
-                IrNode::AccessField {
-                    object,
-                    name: name.clone(),
-                    access: *access,
-                }
-            },
-            Some(Expression::Index {
-                object,
-                index,
-                conditional,
-            }) => {
-                let object = self.lower_expr(*object);
-                let index = self.lower_expr(*index);
-
-                IrNode::Index {
-                    object,
-                    index,
-                    conditional: *conditional,
-                }
+            Some(Expression::Field { .. } | Expression::Index { .. }) => return self.chain(id),
+            Some(Expression::Call { callee, .. })
+                if matches!(self.ast.get_expr(*callee), Some(Expression::Field { .. })) =>
+            {
+                return self.chain(id);
             },
             Some(Expression::Call { callee, args }) => {
                 if matches!(self.ast.get_expr(*callee), Some(Expression::Identifier(name)) if name.as_str() == "nameof")
@@ -1106,13 +1093,6 @@ impl<'a> IrModuleBuilder<'a> {
                     && let Some(name) = self.referenced_name(value)
                 {
                     return self.intern_constant(Value::Text(name));
-                }
-
-                if !args.is_empty()
-                    && let Some(Expression::Field { object, name, access }) = self.ast.get_expr(*callee)
-                    && matches!(access, AccessKind::SafeDot | AccessKind::SafeColon)
-                {
-                    return self.safe_call(*object, name.clone(), *access, args);
                 }
 
                 if matches!(self.ast.get_expr(*callee), Some(Expression::Identifier(name)) if name.as_str() == "text")
@@ -1253,15 +1233,18 @@ impl<'a> IrModuleBuilder<'a> {
     }
 
     fn increment(&mut self, op: UnaryOp, target: ExpressionId) -> IrNodeId {
-        let old = self.lower_expr(target);
+        let mut chain = Chain::default();
+        let place = self.place(target, &mut chain);
+        let old = self.read_place(&place);
         // not `old + 1`, which appends to a list
         let new = self.emit_instr(IrNode::Unary { op, operand: old });
-        self.store(target, new);
-
-        match op {
+        self.write_place(&place, new);
+        let value = match op {
             UnaryOp::PostIncrement | UnaryOp::PostDecrement => old,
             _ => new,
-        }
+        };
+
+        self.close_chain(chain, value)
     }
 
     /// `a + b + c + ...` nests on the left, however long it is
@@ -1288,7 +1271,7 @@ impl<'a> IrModuleBuilder<'a> {
         let mut value = self.lower_expr(first);
         while let Some((op, temp, rhs_expr, outer)) = links.pop() {
             value = match temp {
-                Some(temp) => self.short_circuit(op, temp, value, rhs_expr),
+                Some(temp) => self.short_circuit(op, temp, value, |lowering| lowering.lower_expr(rhs_expr)),
                 None => {
                     let rhs = self.lower_expr(rhs_expr);
 
@@ -1310,7 +1293,9 @@ impl<'a> IrModuleBuilder<'a> {
         })
     }
 
-    fn short_circuit(&mut self, op: BinaryOp, temp: BindingId, lhs: IrNodeId, rhs_expr: ExpressionId) -> IrNodeId {
+    fn short_circuit(
+        &mut self, op: BinaryOp, temp: BindingId, lhs: IrNodeId, rhs: impl FnOnce(&mut Self) -> IrNodeId,
+    ) -> IrNodeId {
         let Some(block) = self.current_block else {
             return lhs;
         };
@@ -1331,7 +1316,7 @@ impl<'a> IrModuleBuilder<'a> {
         self.seal_block(rest);
 
         self.set_current_block(rest);
-        let rhs = self.lower_expr(rhs_expr);
+        let rhs = rhs(self);
         if let Some(block) = self.current_block {
             self.write_variable(temp, block, rhs);
         }
@@ -1343,46 +1328,173 @@ impl<'a> IrModuleBuilder<'a> {
         self.read_variable(temp, merge)
     }
 
-    /// `a?.b(c)` evaluates `c` and calls `b` only when `a` is not null
-    fn safe_call(
-        &mut self, object: ExpressionId, name: Identifier, access: AccessKind, args: &[ast::Argument],
-    ) -> IrNodeId {
-        let temp = self.declare_temp("$safe_call");
-        let object = self.lower_expr(object);
-        let null = self.undefined();
+    /// `a.b[c].d()`
+    fn chain(&mut self, id: ExpressionId) -> IrNodeId {
+        let mut chain = Chain::default();
+        let value = self.chain_link(id, true, &mut chain);
+
+        self.close_chain(chain, value)
+    }
+
+    fn chain_link(&mut self, id: ExpressionId, is_last: bool, chain: &mut Chain) -> IrNodeId {
+        let ast = self.ast;
+        match ast.get_expr(id) {
+            Some(Expression::Field { object, name, access }) => {
+                // nothing is left to skip after the last link, so the access checks for null itself
+                let is_checked = access.is_safe() && !is_last;
+                let object = self.receiver(*object, is_checked, chain);
+
+                self.emit_instr(IrNode::AccessField {
+                    object,
+                    name: name.clone(),
+                    access: if is_checked { access.unchecked() } else { *access },
+                })
+            },
+            Some(Expression::Index {
+                object,
+                index,
+                conditional,
+            }) => {
+                let is_plain = matches!(
+                    ast.get_expr(*index),
+                    Some(Expression::Literal(_) | Expression::Identifier(_))
+                );
+                let is_checked = *conditional && !(is_last && is_plain);
+                let object = self.receiver(*object, is_checked, chain);
+                let index = self.lower_expr(*index);
+
+                self.emit_instr(IrNode::Index {
+                    object,
+                    index,
+                    conditional: *conditional && !is_checked,
+                })
+            },
+            Some(Expression::Call { callee, args })
+                if matches!(ast.get_expr(*callee), Some(Expression::Field { .. })) =>
+            {
+                let is_last = is_last && args.is_empty();
+                let callee = self.at_expr(*callee, |lowering| lowering.chain_link(*callee, is_last, chain));
+                let args = self.args(args);
+
+                self.emit_instr(IrNode::Call { callee, args })
+            },
+            _ => self.lower_expr_inner(id),
+        }
+    }
+
+    fn receiver(&mut self, id: ExpressionId, is_checked: bool, chain: &mut Chain) -> IrNodeId {
+        if let Some((receiver, value)) = chain.receiver
+            && receiver == id
+        {
+            return value;
+        }
+
+        let value = self.at_expr(id, |lowering| lowering.chain_link(id, false, chain));
+        if is_checked {
+            self.open_link(value, chain);
+        }
+
+        value
+    }
+
+    /// A null `a` in `a?.b.c` makes the whole chain null and skips the rest of it
+    fn open_link(&mut self, object: IrNodeId, chain: &mut Chain) {
         let Some(block) = self.current_block else {
-            return null;
+            return;
         };
-        self.write_variable(temp, block, null);
+        let value = self.declare_temp("$chain");
+        let null = self.undefined();
+        self.write_variable(value, block, null);
 
         let is_present = self.emit_instr(IrNode::Binary {
             op: BinaryOp::CompNotEq,
             lhs: object,
             rhs: null,
         });
-        let call = self.make_block();
+        let rest = self.make_block();
         let merge = self.make_block();
         self.selection_merge(merge);
         self.terminate_current_block(IrNode::ConditionalBranch {
             condition: is_present,
-            true_block: call,
+            true_block: rest,
             false_block: merge,
         });
-        self.seal_block(call);
+        self.seal_block(rest);
+        self.set_current_block(rest);
 
-        self.set_current_block(call);
-        let callee = self.emit_instr(IrNode::AccessField { object, name, access });
-        let args = self.args(args);
-        let value = self.emit_instr(IrNode::Call { callee, args });
-        if let Some(block) = self.current_block {
-            self.write_variable(temp, block, value);
+        chain.links.push(SafeLink { value, merge });
+    }
+
+    fn close_chain(&mut self, chain: Chain, mut value: IrNodeId) -> IrNodeId {
+        for link in chain.links.into_iter().rev() {
+            if let Some(block) = self.current_block {
+                self.write_variable(link.value, block, value);
+            }
+
+            self.terminate_current_block(IrNode::Branch(link.merge));
+
+            self.seal_block(link.merge);
+            self.set_current_block(link.merge);
+            value = self.read_variable(link.value, link.merge);
         }
-        self.terminate_current_block(IrNode::Branch(merge));
 
-        self.seal_block(merge);
-        self.set_current_block(merge);
+        value
+    }
 
-        self.read_variable(temp, merge)
+    fn last_safe_receiver(&self, mut id: ExpressionId) -> Option<ExpressionId> {
+        loop {
+            let (receiver, is_safe) = match self.ast.get_expr(id)? {
+                Expression::Field { object, access, .. } => (*object, access.is_safe()),
+                Expression::Index {
+                    object, conditional, ..
+                } => (*object, *conditional),
+                Expression::Call { callee, .. } => (*callee, false),
+                _ => return None,
+            };
+            if is_safe {
+                return Some(receiver);
+            }
+
+            id = receiver;
+        }
+    }
+
+    fn place(&mut self, target: ExpressionId, chain: &mut Chain) -> Place {
+        let ast = self.ast;
+        match ast.get_expr(target) {
+            Some(Expression::Field { object, name, access }) => Place::Field {
+                object: self.receiver(*object, access.is_safe(), chain),
+                name: name.clone(),
+                access: access.unchecked(),
+            },
+            Some(Expression::Index {
+                object,
+                index,
+                conditional,
+            }) => Place::Index {
+                object: self.receiver(*object, *conditional, chain),
+                index: self.lower_expr(*index),
+            },
+            // `(a.b)++`
+            Some(Expression::Grouped(inner)) => self.place(*inner, chain),
+            _ => Place::Variable(target),
+        }
+    }
+
+    fn read_place(&mut self, place: &Place) -> IrNodeId {
+        match place {
+            Place::Field { object, name, access } => self.emit_instr(IrNode::AccessField {
+                object: *object,
+                name: name.clone(),
+                access: *access,
+            }),
+            Place::Index { object, index } => self.emit_instr(IrNode::Index {
+                object: *object,
+                index: *index,
+                conditional: false,
+            }),
+            Place::Variable(target) => self.lower_expr(*target),
+        }
     }
 
     fn ternary(&mut self, condition: ExpressionId, true_expr: ExpressionId, false_expr: ExpressionId) -> IrNodeId {
@@ -1419,30 +1531,53 @@ impl<'a> IrModuleBuilder<'a> {
     fn assign(&mut self, kind: ast::AssignmentKind, lhs_expr: ExpressionId, rhs_expr: ExpressionId) -> IrNodeId {
         use ast::AssignmentKind as Kind;
 
-        // `a ||= b` is `a || (a = b)`, which keeps the short circuit
-        if matches!(kind, Kind::LogicalAndSet | Kind::LogicalOrSet) {
-            let op = match kind {
-                Kind::LogicalAndSet => BinaryOp::LogicalAnd,
-                _ => BinaryOp::LogicalOr,
-            };
-            let temp = self.short_circuit_temp(op);
-            let lhs = self.lower_expr(lhs_expr);
-            let value = self.short_circuit(op, temp, lhs, rhs_expr);
+        let mut chain = Chain::default();
+        let short_circuit = match kind {
+            Kind::LogicalAndSet => Some(BinaryOp::LogicalAnd),
+            Kind::LogicalOrSet => Some(BinaryOp::LogicalOr),
+            _ => None,
+        };
 
-            return self.store(lhs_expr, value);
+        // `a ||= b` only evaluates and stores `b` when `a` is false
+        if let Some(op) = short_circuit {
+            let place = self.place(lhs_expr, &mut chain);
+            let temp = self.short_circuit_temp(op);
+            let old = self.read_place(&place);
+            let value = self.short_circuit(op, temp, old, |lowering| {
+                let value = lowering.lower_expr(rhs_expr);
+                lowering.imply_type(value, lhs_expr);
+
+                lowering.write_place(&place, value)
+            });
+
+            return self.close_chain(chain, value);
         }
 
+        // `a?.b.c = d` checks `a`, then evaluates `d`, then reads `b`
+        if let Some(receiver) = self.last_safe_receiver(lhs_expr) {
+            let value = self.receiver(receiver, true, &mut chain);
+            chain.receiver = Some((receiver, value));
+        }
+
+        let rhs = self.lower_expr(rhs_expr);
+        let place = self.place(lhs_expr, &mut chain);
         let value = match compound(kind) {
-            None => self.lower_expr(rhs_expr),
+            None => rhs,
             Some(op) => {
-                let lhs = self.lower_expr(lhs_expr);
-                let rhs = self.lower_expr(rhs_expr);
+                let lhs = self.read_place(&place);
 
                 self.emit_instr(IrNode::CompoundBinary { op, lhs, rhs })
             },
         };
+        self.imply_type(value, lhs_expr);
+        let value = self.write_place(&place, value);
 
-        let inferred = match self.ast.get_expr(lhs_expr) {
+        self.close_chain(chain, value)
+    }
+
+    /// `a = new` builds the type that `a` is declared with
+    fn imply_type(&mut self, value: IrNodeId, target: ExpressionId) {
+        let inferred = match self.ast.get_expr(target) {
             Some(Expression::Identifier(name)) => self
                 .lookup(name)
                 .and_then(|binding| self.vars.get(binding.0 as usize))
@@ -1460,9 +1595,8 @@ impl<'a> IrModuleBuilder<'a> {
             },
             _ => None,
         };
-        self.set_implied_type(value, inferred);
 
-        self.store(lhs_expr, value)
+        self.set_implied_type(value, inferred);
     }
 
     fn defer_implied_type(&mut self, value: IrNodeId, name: &Identifier) -> Option<TreePath> {
@@ -1524,7 +1658,37 @@ impl<'a> IrModuleBuilder<'a> {
         }
     }
 
-    fn store(&mut self, target: ExpressionId, value: IrNodeId) -> IrNodeId {
+    fn store(&mut self, target: ExpressionId, value: IrNodeId) {
+        let mut chain = Chain::default();
+        let place = self.place(target, &mut chain);
+        let value = self.write_place(&place, value);
+        self.close_chain(chain, value);
+    }
+
+    fn write_place(&mut self, place: &Place, value: IrNodeId) -> IrNodeId {
+        match place {
+            Place::Field { object, name, access } => {
+                self.emit_instr(IrNode::SetField {
+                    object: *object,
+                    name: name.clone(),
+                    access: *access,
+                    value,
+                });
+            },
+            Place::Index { object, index } => {
+                self.emit_instr(IrNode::SetIndex {
+                    object: *object,
+                    index: *index,
+                    value,
+                });
+            },
+            Place::Variable(target) => self.store_variable(*target, value),
+        }
+
+        value
+    }
+
+    fn store_variable(&mut self, target: ExpressionId, value: IrNodeId) {
         match self.ast.get_expr(target) {
             Some(Expression::Identifier(name)) => match (self.lookup(name), self.current_block) {
                 (Some(var), Some(block)) => self.write_variable(var, block, value),
@@ -1533,30 +1697,6 @@ impl<'a> IrModuleBuilder<'a> {
                     let pointer = self.named_variable(&name);
                     self.emit_instr(IrNode::Store { pointer, value });
                 },
-            },
-            Some(Expression::Field { object, name, access }) => {
-                let (name, access) = (name.clone(), *access);
-                let object = self.lower_expr(*object);
-                self.emit_instr(IrNode::SetField {
-                    object,
-                    name,
-                    access,
-                    value,
-                });
-            },
-            Some(Expression::Index {
-                object,
-                index,
-                conditional,
-            }) => {
-                let object = self.lower_expr(*object);
-                let index = self.lower_expr(*index);
-                self.emit_instr(IrNode::SetIndex {
-                    object,
-                    index,
-                    value,
-                    conditional: *conditional,
-                });
             },
             Some(Expression::Builtin(Builtin::ThisProc)) if let Some(binding) = self.spawn_return => {
                 if let Some(block) = self.current_block {
@@ -1575,8 +1715,6 @@ impl<'a> IrModuleBuilder<'a> {
                 });
             },
         }
-
-        value
     }
 
     fn lower_statements(&mut self, body: &[Statement]) {
@@ -2266,9 +2404,7 @@ impl<'a> IrModuleBuilder<'a> {
     fn write_loop_slot(&mut self, slot: LoopSlot, block: IrNodeId, value: IrNodeId) {
         match slot {
             LoopSlot::Local(var) => self.write_variable(var, block, value),
-            LoopSlot::Place(target) => {
-                self.store(target, value);
-            },
+            LoopSlot::Place(target) => self.store(target, value),
         }
     }
 
@@ -2336,6 +2472,33 @@ fn embedded_icon_name(data: &str) -> String {
 enum LoopSlot {
     Local(BindingId),
     Place(ExpressionId),
+}
+
+#[derive(Default)]
+struct Chain {
+    links: Vec<SafeLink>,
+    /// evaluated before the right side of an assignment
+    receiver: Option<(ExpressionId, IrNodeId)>,
+}
+
+/// An open `?.` or `?[`
+struct SafeLink {
+    value: BindingId,
+    merge: IrNodeId,
+}
+
+/// The target of an assignment, with its receiver and index already evaluated
+enum Place {
+    Field {
+        object: IrNodeId,
+        name: Identifier,
+        access: AccessKind,
+    },
+    Index {
+        object: IrNodeId,
+        index: IrNodeId,
+    },
+    Variable(ExpressionId),
 }
 
 struct ControlTarget {

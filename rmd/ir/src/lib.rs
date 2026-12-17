@@ -191,7 +191,6 @@ pub enum IrNode {
         object: IrNodeId,
         index: IrNodeId,
         value: IrNodeId,
-        conditional: bool,
     },
     Store {
         pointer: IrNodeId,
@@ -449,9 +448,7 @@ impl IrNode {
                 visit(*object);
                 visit(*value);
             },
-            Self::SetIndex {
-                object, index, value, ..
-            } => {
+            Self::SetIndex { object, index, value } => {
                 visit(*object);
                 visit(*index);
                 visit(*value);

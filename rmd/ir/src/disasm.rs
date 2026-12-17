@@ -432,15 +432,7 @@ fn format_node(node: &IrNode) -> String {
             access,
             value,
         } => format!("set_field {object} {}{name} {value}", access_operator(*access)),
-        IrNode::SetIndex {
-            object,
-            index,
-            value,
-            conditional,
-        } => {
-            let conditional = if *conditional { " conditional" } else { "" };
-            format!("set_index {object} {index} {value}{conditional}")
-        },
+        IrNode::SetIndex { object, index, value } => format!("set_index {object} {index} {value}"),
         IrNode::Store { pointer, value } => format!("store {pointer} {value}"),
         IrNode::Initialize { pointer, value } => format!("initialize {pointer} {value}"),
         IrNode::StoreBuiltin { builtin, value } => {

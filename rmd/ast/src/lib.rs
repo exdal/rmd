@@ -427,6 +427,21 @@ pub enum AccessKind {
     Scope,
 }
 
+impl AccessKind {
+    pub fn is_safe(self) -> bool {
+        matches!(self, Self::SafeDot | Self::SafeColon)
+    }
+
+    /// The same access on something that can't be null
+    pub fn unchecked(self) -> Self {
+        match self {
+            Self::SafeDot => Self::Dot,
+            Self::SafeColon => Self::Colon,
+            Self::Dot | Self::Colon | Self::Scope => self,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Builtin {
     Src,
