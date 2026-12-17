@@ -1176,27 +1176,20 @@ impl<'a> Evaluator<'a> {
             },
             Op::SetField => {
                 let name = self.identifier(frame)?;
-                let access = self.enum_operand::<Access>(frame, "access")?;
+                self.enum_operand::<Access>(frame, "access")?;
                 let object = self.register(frame)?;
                 let value = self.register(frame)?;
                 let object = self.get(frame, object)?.clone();
                 let value = self.get(frame, value)?.clone();
-                if !(object == GenericValue::Null && matches!(access, Access::SafeDot | Access::SafeColon)) {
-                    self.write_field(object, name, value)?;
-                }
+                self.write_field(object, name, value)?;
             },
             Op::SetIndex => {
-                let conditional = self.boolean(frame)?;
                 let object = self.register(frame)?;
                 let key = self.register(frame)?;
                 let value = self.register(frame)?;
                 let object = self.get(frame, object)?.clone();
                 let key = self.get(frame, key)?.clone();
                 let value = self.get(frame, value)?.clone();
-
-                if conditional && object == GenericValue::Null {
-                    return Ok(ControlFlow::Continue(()));
-                }
 
                 self.set_index(object.clone(), key.clone(), value.clone())?;
 

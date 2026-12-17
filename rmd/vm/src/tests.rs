@@ -3583,6 +3583,55 @@ fn safe_calls_on_null_return_null() {
 }
 
 #[test]
+fn a_null_receiver_ends_the_chain() {
+    let source = fixture!("programs/a_null_receiver_ends_the_chain.dm");
+    let expected = [
+        ("reads", "null null null null null null 7 0"),
+        ("writes", "null null null null null 0"),
+        ("in_the_middle", "null null null"),
+        ("loops", "2"),
+        ("present", "10 10 12"),
+    ];
+    for (name, text) in expected {
+        assert_eq!(run_text_proc(source, name).expect(name), text, "{name}");
+    }
+
+    for name in ["bad_parentheses", "bad_second_link"] {
+        assert!(run_text_proc(source, name).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn assignments_evaluate_their_target_once() {
+    let source = fixture!("programs/assignments_evaluate_their_target_once.dm");
+    let expected = [
+        ("plain", "value box, value box, value box index, box, box, box value"),
+        ("safe", "box value, box value index, box value index, box value"),
+        ("index_changes", "11 4 3 2"),
+        ("value_changes_the_target", "12 10 3"),
+        ("missing_values", "/datum/box 4 /datum/box"),
+        ("parentheses", "2 1 0"),
+    ];
+    for (name, text) in expected {
+        assert_eq!(run_text_proc(source, name).expect(name), text, "{name}");
+    }
+}
+
+#[test]
+fn byond_bugs_that_are_not_copied() {
+    let source = fixture!("programs/byond_bugs_that_are_not_copied.dm");
+    let expected = [
+        ("divided", "5 10"),
+        ("receivers", "10 10 5 8"),
+        ("increments", "1 2 1 1"),
+        ("labels", "11 21 11 21 "),
+    ];
+    for (name, text) in expected {
+        assert_eq!(run_text_proc(source, name).expect(name), text, "{name}");
+    }
+}
+
+#[test]
 fn safe_index_writes_on_null_are_discarded() {
     assert_eq!(
         run(fixture!("programs/safe_index_writes_on_null_are_discarded.dm"), "test",),

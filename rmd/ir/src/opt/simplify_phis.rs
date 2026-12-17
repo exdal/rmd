@@ -289,9 +289,7 @@ pub(super) fn replace_operands(node: &mut IrNode, replacements: &impl Replace) {
             replace_id(object, replacements);
             replace_id(value, replacements);
         },
-        IrNode::SetIndex {
-            object, index, value, ..
-        } => {
+        IrNode::SetIndex { object, index, value } => {
             replace_id(object, replacements);
             replace_id(index, replacements);
             replace_id(value, replacements);

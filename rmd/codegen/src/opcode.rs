@@ -56,7 +56,7 @@ byte_enum! {
         IterKey = 0x18,          // rD, rIter
         RangeTest = 0x19,        // rD, rCurrent, rEnd, rStep
         SetField = 0x1a,         // name, access:Access, rObject, rValue
-        SetIndex = 0x1b,         // conditional:flag, rObject, rIndex, rValue
+        SetIndex = 0x1b,         // rObject, rIndex, rValue
         Jump = 0x1c,             // target
         JumpIfFalse = 0x1d,      // target, rCondition
         Return = 0x1e,           //

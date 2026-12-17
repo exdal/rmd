@@ -286,14 +286,10 @@ impl Cursor<'_> {
                 }
             },
             Op::SetIndex => {
-                let is_conditional = self.boolean()?;
                 let object = self.register()?;
                 let index = self.register()?;
                 let value = self.register()?;
                 let _ = write!(output, " {object}[{index}], {value}");
-                if is_conditional {
-                    output.push_str(" conditional");
-                }
             },
             Op::Output => match self.enum_operand::<OutputTargetKind>("output target")? {
                 OutputTargetKind::Value => {
