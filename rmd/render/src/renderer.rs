@@ -48,7 +48,7 @@ impl Renderer {
             sheets.destroy(&device);
             device.destroy_swapchain(swapchain);
         })?;
-        let map = MapPass::new(&device).inspect_err(|_| {
+        let map = MapPass::new(&device, sheets.table()).inspect_err(|_| {
             imgui.destroy(&device);
             sheets.destroy(&device);
             device.destroy_swapchain(swapchain);
@@ -175,7 +175,7 @@ impl Renderer {
 
     fn record_frame(&mut self, frame: &Frame<'_>, list: &DrawList, others: &[DrawList]) -> gir::Result<gir::Submitted> {
         let mut module = self.frames.begin()?;
-        let map_views = self.map.record(&mut module, frame);
+        let map_views = self.map.record(&mut module, frame)?;
         let target = self.swapchain.acquire(&mut module);
         module.clear(target, &BLACK);
         self.imgui.record(&mut module, target, list, &map_views)?;

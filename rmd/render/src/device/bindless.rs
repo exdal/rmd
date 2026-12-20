@@ -1,4 +1,4 @@
-use ash::vk;
+use ash::vk::{self, Handle};
 
 use super::logical::LogicalDevice;
 use crate::error::GpuError;
@@ -64,6 +64,14 @@ impl BindlessTable {
             .image_info(infos);
 
         unsafe { logical.update_descriptor_sets(std::slice::from_ref(&write), &[]) }
+    }
+
+    pub(super) fn set(&self) -> gir::BindlessSet {
+        gir::BindlessSet {
+            set: 1,
+            layout: self.layout.as_raw(),
+            handle: self.set.as_raw(),
+        }
     }
 
     pub(crate) fn count(&self) -> u32 {

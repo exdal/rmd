@@ -1,4 +1,4 @@
-use super::wire::{GpuSprite, gpu_sprite_offset, gpu_sprite_range, payload_bytes};
+use super::common::{GpuSprite, gpu_sprite_offset, gpu_sprite_range, payload_bytes};
 use crate::{Frame, GpuError, MapViewFrame, SpriteInstance, UpdateRange, device::Device};
 
 const MIN_VIEW_CAPACITY: usize = 1024;
@@ -38,6 +38,10 @@ impl SpriteStore {
             capacity: MIN_VIEW_CAPACITY,
             views: Vec::new(),
         })
+    }
+
+    pub(super) fn buffer(&self) -> gir::Buffer {
+        self.buffer
     }
 
     pub(super) fn destroy(&mut self, device: &Device) {

@@ -41,3 +41,11 @@ pub(super) fn record_uploads(
 
     Ok(())
 }
+
+pub(crate) fn upload_frame<T: Copy>(
+    module: &mut gir::Module<'_>, usage: gir::BufferUsage, data: &[T],
+) -> gir::Result<gir::ValueId> {
+    let buffer = module.frame_allocator().upload(usage, data)?;
+
+    Ok(module.import_buffer(&buffer, Access::HOST_WRITE))
+}

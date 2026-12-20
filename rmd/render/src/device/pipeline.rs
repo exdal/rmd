@@ -9,7 +9,9 @@ pub(crate) struct Stage {
     pub(crate) reflection: gir::ShaderReflection<'static>,
 }
 
-pub(super) fn create(driver: &gir::Driver, name: &str, stages: &[Stage]) -> Result<gir::PipelineId, GpuError> {
+pub(super) fn create(
+    driver: &gir::Driver, name: &str, stages: &[Stage], bindless: Option<gir::BindlessSet>,
+) -> Result<gir::PipelineId, GpuError> {
     let code = stages
         .iter()
         .map(|stage| read_spirv(stage.code))
@@ -22,6 +24,7 @@ pub(super) fn create(driver: &gir::Driver, name: &str, stages: &[Stage]) -> Resu
     let id = driver.create_pipeline(&PipelineInfo {
         name: Some(name),
         shaders: &shaders,
+        bindless,
         ..Default::default()
     })?;
 

@@ -22,6 +22,7 @@ use self::{
 };
 pub(crate) use self::{
     bindless::BindlessTable,
+    buffer::upload_frame,
     pipeline::Stage,
     swapchain::Swapchain,
     texture::{Texture, TextureUpload},
@@ -145,8 +146,10 @@ impl Device {
         unsafe { self.vulkan.logical.destroy_sampler(sampler, None) };
     }
 
-    pub(crate) fn create_pipeline(&self, name: &str, stages: &[Stage]) -> Result<gir::PipelineId, GpuError> {
-        pipeline::create(&self.gir.driver, name, stages)
+    pub(crate) fn create_pipeline(
+        &self, name: &str, stages: &[Stage], bindless: Option<&BindlessTable>,
+    ) -> Result<gir::PipelineId, GpuError> {
+        pipeline::create(&self.gir.driver, name, stages, bindless.map(BindlessTable::set))
     }
 
     pub(crate) fn destroy_pipeline(&self, pipeline: gir::PipelineId) {

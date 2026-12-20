@@ -7,6 +7,7 @@ mod map;
 mod renderer;
 mod shaders;
 mod sheets;
+mod spec;
 pub mod texture;
 mod viewport;
 

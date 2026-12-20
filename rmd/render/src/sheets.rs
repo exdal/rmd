@@ -69,6 +69,10 @@ impl SheetCache {
         device.destroy_bindless_table(self.table);
     }
 
+    pub(crate) fn table(&self) -> &BindlessTable {
+        &self.table
+    }
+
     pub(crate) fn capacity(&self) -> usize {
         self.table.count() as usize
     }

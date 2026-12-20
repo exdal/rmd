@@ -3,7 +3,7 @@ use dear_imgui_rs::render::{DrawCmd, DrawData, DrawVert};
 use gir::{Access, BlendPreset, BufferUsage, DynamicState, IndexType, Rect2DSpec};
 
 use super::{ImGuiPass, map_view_texture_index, sprite_texture_index};
-use crate::{error::GpuError, sheets::SheetCache};
+use crate::{device::upload_frame, error::GpuError, sheets::SheetCache};
 
 pub(crate) struct DrawList {
     vertices: Vec<DrawVertex>,
@@ -215,12 +215,6 @@ impl ImGuiPass {
 
         Ok(())
     }
-}
-
-fn upload_frame<T: Copy>(module: &mut gir::Module<'_>, usage: BufferUsage, data: &[T]) -> gir::Result<gir::ValueId> {
-    let buffer = module.frame_allocator().upload(usage, data)?;
-
-    Ok(module.import_buffer(&buffer, Access::HOST_WRITE))
 }
 
 fn cast_vertices(vertices: &[DrawVert]) -> &[DrawVertex] {

@@ -1,34 +1,48 @@
 mod cull;
+mod pipelines;
+mod scene;
 mod sprites;
-mod wire;
+mod common;
 
 #[cfg(test)]
 mod fixtures;
 
 use ash::vk;
+use gir::Access;
 
-pub(crate) use self::wire::SPRITE_TEXTURE_CAPACITY;
+pub(crate) use self::common::SPRITE_TEXTURE_CAPACITY;
 use self::{
     cull::{CullView, CulledSprites},
+    pipelines::Pipelines,
+    scene::{CameraPush, Scene},
     sprites::SpriteStore,
 };
-use crate::{Frame, GpuError, device::Device, renderer::BLACK};
+use crate::{
+    Frame, GpuError,
+    device::{BindlessTable, Device},
+};
 
 pub(crate) struct MapPass {
     sprites: SpriteStore,
+    pipelines: Pipelines,
     culled: Vec<CulledSprites>,
 }
 
 impl MapPass {
-    pub(crate) fn new(device: &Device) -> Result<Self, GpuError> {
+    pub(crate) fn new(device: &Device, table: &BindlessTable) -> Result<Self, GpuError> {
+        let mut sprites = SpriteStore::new(device)?;
+        let pipelines = Pipelines::new(device, table).inspect_err(|_| sprites.destroy(device))?;
+
         Ok(Self {
-            sprites: SpriteStore::new(device)?,
+            sprites,
+            pipelines,
             culled: Vec::new(),
         })
     }
 
     pub(crate) fn destroy(&mut self, device: &Device) {
         self.sprites.destroy(device);
+        self.pipelines.destroy(device);
     }
 
     pub(crate) fn sync(&mut self, device: &mut Device, frame: &Frame<'_>) -> Result<(), GpuError> {
@@ -57,24 +71,32 @@ impl MapPass {
     }
 
     // one image per drawn map view, in the order the interface numbers them
-    pub(crate) fn record(&self, module: &mut gir::Module<'_>, frame: &Frame<'_>) -> Vec<gir::ValueId> {
-        frame
-            .map_views
-            .iter()
-            .filter(|view| !view.rect.is_empty())
-            .enumerate()
-            .map(|(index, view)| {
-                let scene = module.transient_image(&gir::ImageInfo {
-                    extent: gir::Extent3D::new(view.rect.width, view.rect.height, 1),
-                    format: gir::Format::RGBA8_SRGB,
-                    usage: gir::ImageUsage::COLOR_ATTACHMENT | gir::ImageUsage::SAMPLED,
-                    name: Some(&format!("map view {index} scene")),
-                    ..Default::default()
-                });
-                module.clear(scene, &BLACK);
+    pub(crate) fn record(&self, module: &mut gir::Module<'_>, frame: &Frame<'_>) -> gir::Result<Vec<gir::ValueId>> {
+        let buffer = self.sprites.buffer();
+        let sprites = module.import_buffer(
+            &buffer,
+            Access::COMPUTE_READ | Access::VERTEX_READ | Access::FRAGMENT_READ,
+        );
+        module.set_name(sprites, "sprites");
 
-                scene
-            })
-            .collect()
+        let drawn = frame.map_views.iter().filter(|view| !view.rect.is_empty());
+        let mut images = Vec::with_capacity(self.culled.len());
+        for (index, (view, culled)) in drawn.zip(&self.culled).enumerate() {
+            images.push(scene::record(
+                module,
+                &self.pipelines,
+                &Scene {
+                    name: &format!("map view {index}"),
+                    extent: gir::Extent3D::new(view.rect.width, view.rect.height, 1),
+                    camera: CameraPush::new(view),
+                    sprites,
+                    culled,
+                    show_areas: frame.show_areas,
+                    show_area_outlines: frame.show_area_outlines,
+                },
+            )?);
+        }
+
+        Ok(images)
     }
 }

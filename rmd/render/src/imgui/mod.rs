@@ -24,7 +24,7 @@ pub(crate) struct ImGuiPass {
 
 impl ImGuiPass {
     pub(crate) fn new(device: &Device) -> Result<Self, GpuError> {
-        let pipeline = device.create_pipeline("imgui", &[shaders::IMGUI_VERT, shaders::IMGUI_FRAG])?;
+        let pipeline = device.create_pipeline("imgui", &[shaders::IMGUI_VERT, shaders::IMGUI_FRAG], None)?;
         let linear = device
             .create_sampler(vk::Filter::LINEAR)
             .inspect_err(|_| device.destroy_pipeline(pipeline))?;

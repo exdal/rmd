@@ -203,6 +203,12 @@ mod tests {
     use crate::{AREA_EDGE_EAST, AREA_EDGE_NORTH, SpriteTexture, map::fixtures::sprite};
 
     #[test]
+    fn the_sprite_layout_matches_the_shader_scalar_layout() {
+        assert_eq!(size_of::<GpuSprite>(), 60);
+        assert_eq!(std::mem::offset_of!(GpuSprite, node_pickable), 56);
+    }
+
+    #[test]
     fn area_edges_and_tile_geometry_reach_the_gpu() {
         let mut area = sprite(37);
         area.area_owner = PrefabInstanceId::from_raw(0x1234_5678_9abc_def0);
@@ -353,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn sprite_packing_rejects_values_outside_the_wire_format() {
+    fn sprite_packing_rejects_values_outside_the_common_format() {
         let mut instance = sprite(1);
         instance.x = 70_000.0;
         assert_eq!(
