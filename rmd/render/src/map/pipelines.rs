@@ -14,6 +14,7 @@ pub(super) struct Pipelines {
     pub(super) area_color: gir::PipelineId,
     pub(super) visibility: gir::PipelineId,
     pub(super) interaction: gir::PipelineId,
+    pub(super) guide: gir::PipelineId,
     pub(super) pick: gir::PipelineId,
 }
 
@@ -106,6 +107,19 @@ impl Pipelines {
                 device.destroy_pipeline(area_color);
                 device.destroy_pipeline(visibility);
             })?;
+        let guide = device
+            .create_pipeline("guide", &[shaders::GUIDE_VERT, shaders::GUIDE_FRAG], None)
+            .inspect_err(|_| {
+                device.destroy_pipeline(scene);
+                device.destroy_pipeline(overlay_light);
+                device.destroy_pipeline(lighting);
+                device.destroy_pipeline(resolve);
+                device.destroy_pipeline(blur);
+                device.destroy_pipeline(sprite);
+                device.destroy_pipeline(area_color);
+                device.destroy_pipeline(visibility);
+                device.destroy_pipeline(interaction);
+            })?;
         let pick = device
             .create_pipeline("pick", &[shaders::PICK_COMP], None)
             .inspect_err(|_| {
@@ -118,6 +132,7 @@ impl Pipelines {
                 device.destroy_pipeline(area_color);
                 device.destroy_pipeline(visibility);
                 device.destroy_pipeline(interaction);
+                device.destroy_pipeline(guide);
             })?;
 
         Ok(Self {
@@ -130,6 +145,7 @@ impl Pipelines {
             area_color,
             visibility,
             interaction,
+            guide,
             pick,
         })
     }
@@ -144,6 +160,7 @@ impl Pipelines {
         device.destroy_pipeline(self.area_color);
         device.destroy_pipeline(self.visibility);
         device.destroy_pipeline(self.interaction);
+        device.destroy_pipeline(self.guide);
         device.destroy_pipeline(self.pick);
     }
 }

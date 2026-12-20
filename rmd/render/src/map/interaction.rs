@@ -8,6 +8,7 @@ use prefab::PrefabInstanceId;
 
 use super::{
     common::{SPRITE_LIST_SCENE, owner_words},
+    guides::{GpuGuideLine, GuidePush, guide_lines},
     pipelines::Pipelines,
     scene::{CameraPush, Scene},
 };
@@ -62,7 +63,9 @@ impl VisibilityId {
 
 pub(super) struct Interaction {
     push: InteractionPush,
+    guide_push: GuidePush,
     pick: Option<PickPush>,
+    guides: Vec<GpuGuideLine>,
     connected_owners: Vec<[u32; 2]>,
     picked_owners: Vec<[u32; 2]>,
     has_highlight: bool,
@@ -82,16 +85,23 @@ impl Interaction {
             .take(u32::MAX as usize)
             .collect::<Vec<_>>();
         let picked_owners = sorted_picked_owners(view.picked);
+        let stripe_offset = (elapsed.as_secs_f32() * HIGHLIGHT_STRIPE_SPEED) % HIGHLIGHT_STRIPE_PERIOD;
 
         Self {
             push: InteractionPush {
                 cursor: cursor.unwrap_or([0; 2]),
                 cursor_valid: u32::from(cursor.is_some()),
                 picked_count: picked_owners.len() as u32,
-                stripe_offset: (elapsed.as_secs_f32() * HIGHLIGHT_STRIPE_SPEED) % HIGHLIGHT_STRIPE_PERIOD,
+                stripe_offset,
                 focused_area_owner: view.focused_area.map(owner_words).unwrap_or([0; 2]),
                 connected_count: connected_owners.len() as u32,
             },
+            guide_push: GuidePush {
+                viewport: [view.rect.width as f32, view.rect.height as f32],
+                picked_count: picked_owners.len() as u32,
+                stripe_offset,
+            },
+            guides: guide_lines(view),
             pick: cursor.filter(|_| picks).map(|cursor| PickPush {
                 cursor,
                 cursor_valid: 1,
@@ -124,7 +134,7 @@ pub(super) fn record(
     module: &mut gir::Module<'_>, pipelines: &Pipelines, scene: &Scene<'_>, image: gir::ValueId,
     interaction: &Interaction, readback: gir::Buffer,
 ) -> gir::Result<()> {
-    if !interaction.has_highlight && interaction.pick.is_none() {
+    if !interaction.has_highlight && interaction.guides.is_empty() && interaction.pick.is_none() {
         return Ok(());
     }
 
@@ -159,30 +169,54 @@ pub(super) fn record(
         )
         .draw(4, active.count);
 
-    if interaction.has_highlight {
-        let connected = upload_frame(module, BufferUsage::STORAGE, &interaction.connected_owners)?;
-        module.set_name(connected, &format!("{name} connected owners"));
+    if interaction.has_highlight || !interaction.guides.is_empty() {
         let picked = upload_frame(module, BufferUsage::STORAGE, &interaction.picked_owners)?;
         module.set_name(picked, &format!("{name} picked owners"));
 
-        module
-            .begin_rendering(&[
-                (image, Access::COLOR_RW),
-                (connected, Access::FRAGMENT_READ),
-                (picked, Access::FRAGMENT_READ),
-            ])
-            .with_name(&format!("{name} highlights"))
-            .bind_graphics_pipeline(pipelines.interaction)
-            .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
-            .broadcast_color_blend(&HIGHLIGHT_BLEND)
-            .bind_image(0, 1, visibility)
-            .bind_buffer(0, 2, scene.sprites)
-            .bind_buffer(0, 4, connected)
-            .bind_buffer(0, 5, picked)
-            .specialize(spec::HIGHLIGHT_TINT, interaction.highlight_tint)
-            .specialize(spec::DELETE_MODE, interaction.delete_mode)
-            .push_constants(0, &interaction.push)
-            .draw(4, 1);
+        if interaction.has_highlight {
+            let connected = upload_frame(module, BufferUsage::STORAGE, &interaction.connected_owners)?;
+            module.set_name(connected, &format!("{name} connected owners"));
+
+            module
+                .begin_rendering(&[
+                    (image, Access::COLOR_RW),
+                    (connected, Access::FRAGMENT_READ),
+                    (picked, Access::FRAGMENT_READ),
+                ])
+                .with_name(&format!("{name} highlights"))
+                .bind_graphics_pipeline(pipelines.interaction)
+                .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
+                .broadcast_color_blend(&HIGHLIGHT_BLEND)
+                .bind_image(0, 1, visibility)
+                .bind_buffer(0, 2, scene.sprites)
+                .bind_buffer(0, 4, connected)
+                .bind_buffer(0, 5, picked)
+                .specialize(spec::HIGHLIGHT_TINT, interaction.highlight_tint)
+                .specialize(spec::DELETE_MODE, interaction.delete_mode)
+                .push_constants(0, &interaction.push)
+                .draw(4, 1);
+        }
+
+        if !interaction.guides.is_empty() {
+            let lines = upload_frame(module, BufferUsage::STORAGE, &interaction.guides)?;
+            module.set_name(lines, &format!("{name} guide lines"));
+
+            module
+                .begin_rendering(&[
+                    (image, Access::COLOR_RW),
+                    (lines, Access::VERTEX_READ | Access::FRAGMENT_READ),
+                    (picked, Access::FRAGMENT_READ),
+                ])
+                .with_name(&format!("{name} guides"))
+                .bind_graphics_pipeline(pipelines.guide)
+                .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
+                .bind_buffer(0, 0, lines)
+                .bind_image(0, 1, visibility)
+                .bind_buffer(0, 2, scene.sprites)
+                .bind_buffer(0, 3, picked)
+                .push_constants(0, &interaction.guide_push)
+                .draw(4, interaction.guides.len() as u32);
+        }
     }
 
     if let Some(pick) = &interaction.pick {

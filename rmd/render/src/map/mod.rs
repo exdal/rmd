@@ -1,6 +1,7 @@
 mod areas;
 mod common;
 mod cull;
+mod guides;
 mod interaction;
 mod lights;
 mod pipelines;
