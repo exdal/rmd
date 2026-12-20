@@ -16,6 +16,8 @@ use crate::{
 
 pub(crate) const BLACK: gir::ClearValue = gir::ClearValue::color_f32([0.0, 0.0, 0.0, 1.0]);
 
+pub(crate) const TRANSPARENT: gir::ClearValue = gir::ClearValue::color_f32([0.0; 4]);
+
 pub struct Renderer {
     frames: gir::Context,
     swapchain: Swapchain,

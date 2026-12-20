@@ -1,11 +1,17 @@
-use gir::{Access, BlendPreset, BufferUsage, ImageInfo, ImageUsage, PrimitiveTopology, RenderPass};
+use ash::vk;
+use gir::{Access, BlendPreset, BufferUsage, ImageInfo, ImageUsage, PrimitiveTopology};
 
 use super::{
     common::{SPRITE_LIST_SCENE, owner_words},
-    cull::{CulledSprites, Segment},
+    cull::CulledSprites,
     pipelines::Pipelines,
 };
-use crate::{MapViewFrame, device::upload_frame, renderer::BLACK, spec};
+use crate::{
+    MapViewFrame,
+    device::upload_frame,
+    renderer::{BLACK, TRANSPARENT},
+    spec,
+};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -44,6 +50,20 @@ impl CameraPush {
     }
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct BlurPush {
+    sample_step: [f32; 2],
+}
+
+impl BlurPush {
+    fn new(camera: &CameraPush) -> Self {
+        Self {
+            sample_step: [camera.zoom / camera.viewport[0], camera.zoom / camera.viewport[1]],
+        }
+    }
+}
+
 pub(super) struct Scene<'a> {
     pub(super) name: &'a str,
     pub(super) extent: gir::Extent3D,
@@ -52,6 +72,8 @@ pub(super) struct Scene<'a> {
     pub(super) culled: &'a CulledSprites,
     pub(super) show_areas: bool,
     pub(super) show_area_outlines: bool,
+    pub(super) blur_underlays: bool,
+    pub(super) blur_sampler: vk::Sampler,
 }
 
 pub(super) fn record(
@@ -63,37 +85,70 @@ pub(super) fn record(
     module.set_name(visible, &format!("{name} visible sprite indices"));
 
     // sprites blend in gamma space like byond, the resolve converts to srgb
-    let color = transient(
-        module,
-        scene.extent,
-        gir::Format::RGBA8_UNORM,
-        &format!("{name} scene attachment"),
-    );
-    let emissive = transient(
-        module,
-        scene.extent,
-        gir::Format::R8_UNORM,
-        &format!("{name} emissive attachment"),
-    );
+    let color = module.transient_image(&ImageInfo {
+        extent: scene.extent,
+        format: gir::Format::RGBA8_UNORM,
+        usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::SAMPLED,
+        name: Some(&format!("{name} scene attachment")),
+        ..Default::default()
+    });
+    module.clear(color, &BLACK);
+    let emissive = module.transient_image(&ImageInfo {
+        extent: scene.extent,
+        format: gir::Format::R8_UNORM,
+        usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::SAMPLED,
+        name: Some(&format!("{name} emissive attachment")),
+        ..Default::default()
+    });
+    module.clear(emissive, &BLACK);
 
-    {
-        let mut pass = module.begin_rendering(&[
-            (color, Access::COLOR_RW),
-            (emissive, Access::COLOR_RW),
-            (visible, Access::VERTEX_READ),
-        ]);
-        pass.with_name(&format!("{name} sprites"));
-        sprite_state(&mut pass, pipelines, scene, visible);
-        pass.broadcast_color_blend_preset(BlendPreset::PREMULTIPLIED_ALPHA_BLEND);
-        draw_segment(&mut pass, &scene.camera, scene.culled.segment(SPRITE_LIST_SCENE, true));
+    if scene.blur_underlays {
+        let underlay = module.transient_image(&ImageInfo {
+            extent: scene.extent,
+            format: gir::Format::RGBA8_UNORM,
+            usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::SAMPLED,
+            name: Some(&format!("{name} underlay attachment")),
+            ..Default::default()
+        });
+        module.clear(underlay, &TRANSPARENT);
+        draw_map(
+            module,
+            pipelines,
+            scene,
+            visible,
+            (underlay, emissive),
+            false,
+            &format!("{name} underlays"),
+        );
+
+        module
+            .begin_rendering(&[(color, Access::COLOR_RW), (underlay, Access::FRAGMENT_SAMPLED)])
+            .with_name(&format!("{name} underlay blur"))
+            .bind_graphics_pipeline(pipelines.blur)
+            .broadcast_color_blend_preset(BlendPreset::PREMULTIPLIED_ALPHA_BLEND)
+            .bind_texture(0, 0, underlay, gir::Sampler::from(scene.blur_sampler))
+            .push_constants(0, &BlurPush::new(&scene.camera))
+            .draw(3, 1);
     }
 
-    let resolved = transient(
+    draw_map(
         module,
-        scene.extent,
-        gir::Format::RGBA8_SRGB,
-        &format!("{name} resolved scene attachment"),
+        pipelines,
+        scene,
+        visible,
+        (color, emissive),
+        true,
+        &format!("{name} sprites"),
     );
+
+    let resolved = module.transient_image(&ImageInfo {
+        extent: scene.extent,
+        format: gir::Format::RGBA8_SRGB,
+        usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::SAMPLED,
+        name: Some(&format!("{name} resolved scene attachment")),
+        ..Default::default()
+    });
+    module.clear(resolved, &BLACK);
     module
         .begin_rendering(&[(resolved, Access::COLOR_RW)])
         .with_name(&format!("{name} scene resolve"))
@@ -105,38 +160,34 @@ pub(super) fn record(
     Ok(resolved)
 }
 
-fn transient(module: &mut gir::Module<'_>, extent: gir::Extent3D, format: gir::Format, name: &str) -> gir::ValueId {
-    let image = module.transient_image(&ImageInfo {
-        extent,
-        format,
-        usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::SAMPLED,
-        name: Some(name),
-        ..Default::default()
-    });
-    module.clear(image, &BLACK);
+fn draw_map(
+    module: &mut gir::Module<'_>, pipelines: &Pipelines, scene: &Scene<'_>, visible: gir::ValueId,
+    (color, emissive): (gir::ValueId, gir::ValueId), is_active: bool, name: &str,
+) {
+    let segment = scene.culled.segment(SPRITE_LIST_SCENE, is_active);
 
-    image
-}
-
-fn sprite_state(pass: &mut RenderPass<'_, '_>, pipelines: &Pipelines, scene: &Scene<'_>, visible: gir::ValueId) {
-    pass.bind_graphics_pipeline(pipelines.scene)
+    module
+        .begin_rendering(&[
+            (color, Access::COLOR_RW),
+            (emissive, Access::COLOR_RW),
+            (visible, Access::VERTEX_READ),
+        ])
+        .with_name(name)
+        .bind_graphics_pipeline(pipelines.scene)
         .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
+        .broadcast_color_blend_preset(BlendPreset::PREMULTIPLIED_ALPHA_BLEND)
         .bind_buffer(0, 1, scene.sprites)
         .bind_buffer(0, 2, visible)
         .specialize(spec::SHOW_AREAS, scene.show_areas)
-        .specialize(spec::SHOW_AREA_OUTLINES, scene.show_area_outlines);
-}
-
-// an empty segment still draws, so the frame keeps its shape
-fn draw_segment(pass: &mut RenderPass<'_, '_>, camera: &CameraPush, segment: Segment) {
-    pass.push_constants(
-        0,
-        &CameraPush {
-            base: segment.offset,
-            ..*camera
-        },
-    )
-    .draw(4, segment.count);
+        .specialize(spec::SHOW_AREA_OUTLINES, scene.show_area_outlines)
+        .push_constants(
+            0,
+            &CameraPush {
+                base: segment.offset,
+                ..scene.camera
+            },
+        )
+        .draw(4, segment.count);
 }
 
 #[cfg(test)]
@@ -144,7 +195,26 @@ mod tests {
     use gir::{DescriptorType, DescriptorUsage};
 
     use super::*;
-    use crate::shaders::{SPRITE_SCENE_FRAG, SPRITE_SCENE_FRAG_SPEC_IDS, SPRITE_VERT, SPRITE_VERT_SPEC_IDS};
+    use crate::shaders::{
+        BLUR_FRAG, BLUR_VERT, SPRITE_SCENE_FRAG, SPRITE_SCENE_FRAG_SPEC_IDS, SPRITE_VERT, SPRITE_VERT_SPEC_IDS,
+    };
+
+    #[test]
+    fn the_blur_push_fills_the_fragment_push_constant_block() {
+        assert_eq!(BLUR_FRAG.reflection.push_constant_offset, 0);
+        assert_eq!(BLUR_FRAG.reflection.push_constant_size as usize, size_of::<BlurPush>());
+    }
+
+    #[test]
+    fn the_blur_shader_reads_only_the_underlays() {
+        let bindings = BLUR_FRAG.reflection.bindings;
+
+        assert_eq!(bindings.len(), 1);
+        assert_eq!((bindings[0].set, bindings[0].binding), (0, 0));
+        assert_eq!(bindings[0].descriptor_type, DescriptorType::COMBINED_IMAGE_SAMPLER);
+        assert_eq!(bindings[0].usage, DescriptorUsage::SAMPLED);
+        assert!(BLUR_VERT.reflection.bindings.is_empty());
+    }
 
     #[test]
     fn the_camera_push_fills_the_vertex_push_constant_block() {

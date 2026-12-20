@@ -7,6 +7,7 @@ use crate::{
 pub(super) struct Pipelines {
     pub(super) scene: gir::PipelineId,
     pub(super) resolve: gir::PipelineId,
+    pub(super) blur: gir::PipelineId,
 }
 
 impl Pipelines {
@@ -23,13 +24,20 @@ impl Pipelines {
                 None,
             )
             .inspect_err(|_| device.destroy_pipeline(scene))?;
+        let blur = device
+            .create_pipeline("blur", &[shaders::BLUR_VERT, shaders::BLUR_FRAG], None)
+            .inspect_err(|_| {
+                device.destroy_pipeline(scene);
+                device.destroy_pipeline(resolve);
+            })?;
 
-        Ok(Self { scene, resolve })
+        Ok(Self { scene, resolve, blur })
     }
 
     pub(super) fn destroy(&self, device: &Device) {
         device.destroy_pipeline(self.scene);
         device.destroy_pipeline(self.resolve);
+        device.destroy_pipeline(self.blur);
     }
 }
 

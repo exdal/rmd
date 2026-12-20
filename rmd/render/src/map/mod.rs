@@ -25,6 +25,7 @@ use crate::{
 pub(crate) struct MapPass {
     sprites: SpriteStore,
     pipelines: Pipelines,
+    blur_sampler: vk::Sampler,
     culled: Vec<CulledSprites>,
 }
 
@@ -32,10 +33,15 @@ impl MapPass {
     pub(crate) fn new(device: &Device, table: &BindlessTable) -> Result<Self, GpuError> {
         let mut sprites = SpriteStore::new(device)?;
         let pipelines = Pipelines::new(device, table).inspect_err(|_| sprites.destroy(device))?;
+        let blur_sampler = device.create_sampler(vk::Filter::LINEAR).inspect_err(|_| {
+            sprites.destroy(device);
+            pipelines.destroy(device);
+        })?;
 
         Ok(Self {
             sprites,
             pipelines,
+            blur_sampler,
             culled: Vec::new(),
         })
     }
@@ -43,6 +49,7 @@ impl MapPass {
     pub(crate) fn destroy(&mut self, device: &Device) {
         self.sprites.destroy(device);
         self.pipelines.destroy(device);
+        device.destroy_sampler(self.blur_sampler);
     }
 
     pub(crate) fn sync(&mut self, device: &mut Device, frame: &Frame<'_>) -> Result<(), GpuError> {
@@ -97,6 +104,8 @@ impl MapPass {
                     culled,
                     show_areas: frame.show_areas,
                     show_area_outlines: frame.show_area_outlines,
+                    blur_underlays: frame.underlay_depth > 0,
+                    blur_sampler: self.blur_sampler,
                 },
             )?);
         }
