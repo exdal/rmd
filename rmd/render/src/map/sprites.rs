@@ -139,6 +139,10 @@ impl SpriteStore {
         self.views.iter().flat_map(|view| view.sheets.iter().copied())
     }
 
+    pub(super) fn base(&self, view: usize) -> Option<u32> {
+        self.views.get(view).map(|view| view.base)
+    }
+
     // where the view's sprites start in the buffer and which of them its level shows
     pub(super) fn visible(&self, view: usize, active_z: u32, underlay_depth: u32) -> Option<(u32, VisibleRange)> {
         let view = self.views.get(view)?;
@@ -225,6 +229,7 @@ fn allocate(device: &Device, capacity: usize) -> Result<gir::Buffer, GpuError> {
     device.create_buffer(
         size,
         gir::BufferUsage::STORAGE | gir::BufferUsage::TRANSFER_DST,
+        gir::MemoryLocation::GPU_ONLY,
         "sprites",
     )
 }

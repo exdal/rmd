@@ -129,7 +129,10 @@ impl Renderer {
         let submitted = self.record_frame(frame, &list, &others);
         check_record_errors(&self.frames, errors, "frame");
         // the frame may have gone out before its present failed
-        let went_out = self.frames.last_sync_point() != last_sync_point;
+        let went_out = self
+            .frames
+            .last_sync_point()
+            .filter(|&point| Some(point) != last_sync_point);
 
         let ran = match submitted {
             Ok(submitted) => {
@@ -137,7 +140,7 @@ impl Renderer {
                     self.mark_stale();
                 }
 
-                true
+                Some(submitted.sync_point)
             },
             Err(gir::Error::OutOfDate) => {
                 self.mark_stale();
@@ -147,12 +150,20 @@ impl Renderer {
             Err(error) => return Err(error.into()),
         };
 
-        if ran {
-            self.device.settle_uploads();
-            self.map.settle();
-        }
+        let Some(sync_point) = ran else {
+            return Ok(None);
+        };
 
-        Ok(None)
+        self.device.settle_uploads();
+        self.map.settle();
+
+        let Some((index, request)) = self.map.pick(frame) else {
+            return Ok(None);
+        };
+
+        self.device.wait(sync_point)?;
+
+        Ok(Some((index, request, self.map.read_pick(frame, index)?)))
     }
 
     /// `origin` is the bottom-left corner of the captured region, in map pixels

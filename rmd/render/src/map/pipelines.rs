@@ -12,6 +12,9 @@ pub(super) struct Pipelines {
     pub(super) blur: gir::PipelineId,
     pub(super) sprite: gir::PipelineId,
     pub(super) area_color: gir::PipelineId,
+    pub(super) visibility: gir::PipelineId,
+    pub(super) interaction: gir::PipelineId,
+    pub(super) pick: gir::PipelineId,
 }
 
 impl Pipelines {
@@ -72,6 +75,50 @@ impl Pipelines {
                 device.destroy_pipeline(blur);
                 device.destroy_pipeline(sprite);
             })?;
+        let visibility = device
+            .create_pipeline(
+                "sprite visibility",
+                &[shaders::SPRITE_VERT, shaders::SPRITE_VISIBILITY_FRAG],
+                Some(table),
+            )
+            .inspect_err(|_| {
+                device.destroy_pipeline(scene);
+                device.destroy_pipeline(overlay_light);
+                device.destroy_pipeline(lighting);
+                device.destroy_pipeline(resolve);
+                device.destroy_pipeline(blur);
+                device.destroy_pipeline(sprite);
+                device.destroy_pipeline(area_color);
+            })?;
+        let interaction = device
+            .create_pipeline(
+                "interaction",
+                &[shaders::INTERACTION_VERT, shaders::INTERACTION_FRAG],
+                None,
+            )
+            .inspect_err(|_| {
+                device.destroy_pipeline(scene);
+                device.destroy_pipeline(overlay_light);
+                device.destroy_pipeline(lighting);
+                device.destroy_pipeline(resolve);
+                device.destroy_pipeline(blur);
+                device.destroy_pipeline(sprite);
+                device.destroy_pipeline(area_color);
+                device.destroy_pipeline(visibility);
+            })?;
+        let pick = device
+            .create_pipeline("pick", &[shaders::PICK_COMP], None)
+            .inspect_err(|_| {
+                device.destroy_pipeline(scene);
+                device.destroy_pipeline(overlay_light);
+                device.destroy_pipeline(lighting);
+                device.destroy_pipeline(resolve);
+                device.destroy_pipeline(blur);
+                device.destroy_pipeline(sprite);
+                device.destroy_pipeline(area_color);
+                device.destroy_pipeline(visibility);
+                device.destroy_pipeline(interaction);
+            })?;
 
         Ok(Self {
             scene,
@@ -81,6 +128,9 @@ impl Pipelines {
             blur,
             sprite,
             area_color,
+            visibility,
+            interaction,
+            pick,
         })
     }
 
@@ -92,6 +142,9 @@ impl Pipelines {
         device.destroy_pipeline(self.blur);
         device.destroy_pipeline(self.sprite);
         device.destroy_pipeline(self.area_color);
+        device.destroy_pipeline(self.visibility);
+        device.destroy_pipeline(self.interaction);
+        device.destroy_pipeline(self.pick);
     }
 }
 

@@ -222,6 +222,7 @@ fn allocate(device: &Device, capacity: usize) -> Result<gir::Buffer, GpuError> {
     device.create_buffer(
         size,
         gir::BufferUsage::STORAGE | gir::BufferUsage::TRANSFER_DST,
+        gir::MemoryLocation::GPU_ONLY,
         "static light tiles",
     )
 }

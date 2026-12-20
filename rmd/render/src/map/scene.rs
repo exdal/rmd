@@ -1,7 +1,5 @@
 use ash::vk;
-use gir::{
-    Access, BlendPreset, BufferUsage, ClearValue, CompareOp, DepthState, ImageInfo, ImageUsage, PrimitiveTopology,
-};
+use gir::{Access, BlendPreset, ClearValue, CompareOp, DepthState, ImageInfo, ImageUsage, PrimitiveTopology};
 
 use super::{
     common::{SPRITE_LIST_AREA_OUTLINE, SPRITE_LIST_OVERLAY_LIGHT, SPRITE_LIST_SCENE, owner_words},
@@ -11,7 +9,6 @@ use super::{
 };
 use crate::{
     MapViewFrame,
-    device::upload_frame,
     renderer::{BLACK, TRANSPARENT},
     spec,
 };
@@ -22,10 +19,10 @@ pub(super) struct CameraPush {
     pub(super) center: [f32; 2],
     pub(super) viewport: [f32; 2],
     pub(super) zoom: f32,
-    base: u32,
-    focused_area_owner: [u32; 2],
-    placement_flash_owner: [u32; 2],
-    placement_flash_strength: f32,
+    pub(super) base: u32,
+    pub(super) focused_area_owner: [u32; 2],
+    pub(super) placement_flash_owner: [u32; 2],
+    pub(super) placement_flash_strength: f32,
 }
 
 impl CameraPush {
@@ -90,6 +87,7 @@ pub(super) struct Scene<'a> {
     pub(super) extent: gir::Extent3D,
     pub(super) camera: CameraPush,
     pub(super) sprites: gir::ValueId,
+    pub(super) visible: gir::ValueId,
     pub(super) culled: &'a CulledSprites,
     pub(super) show_areas: bool,
     pub(super) show_area_outlines: bool,
@@ -99,13 +97,9 @@ pub(super) struct Scene<'a> {
     pub(super) lights: Option<Lights>,
 }
 
-pub(super) fn record(
-    module: &mut gir::Module<'_>, pipelines: &Pipelines, scene: &Scene<'_>,
-) -> gir::Result<gir::ValueId> {
+pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene: &Scene<'_>) -> gir::ValueId {
     let name = scene.name;
-
-    let visible = upload_frame(module, BufferUsage::STORAGE, &scene.culled.indices)?;
-    module.set_name(visible, &format!("{name} visible sprite indices"));
+    let visible = scene.visible;
 
     // sprites blend in gamma space like byond, the resolve converts to srgb
     let color = module.transient_image(&ImageInfo {
@@ -276,7 +270,7 @@ pub(super) fn record(
             .draw(4, outlines.count);
     }
 
-    Ok(resolved)
+    resolved
 }
 
 fn draw_map(

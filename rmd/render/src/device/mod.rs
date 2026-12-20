@@ -169,12 +169,12 @@ impl Device {
     }
 
     pub(crate) fn create_buffer(
-        &self, size: u64, usage: gir::BufferUsage, name: &str,
+        &self, size: u64, usage: gir::BufferUsage, location: gir::MemoryLocation, name: &str,
     ) -> Result<gir::Buffer, GpuError> {
         let buffer = gir::Allocator::persistent(&self.gir.driver).allocate_buffer(&gir::BufferInfo {
             size,
             usage,
-            location: gir::MemoryLocation::GPU_ONLY,
+            location,
             name: Some(name),
             ..Default::default()
         })?;
@@ -235,11 +235,14 @@ impl Device {
         Ok(())
     }
 
-    pub(crate) fn wait_submitted(&self) -> Result<(), GpuError> {
-        let point = self.gir.driver.last_sync_point(gir::Domain::GRAPHICS);
+    pub(crate) fn wait(&self, point: gir::SyncPoint) -> Result<(), GpuError> {
         self.gir.driver.wait(point, gir::WAIT_FOREVER)?;
 
         Ok(())
+    }
+
+    pub(crate) fn wait_submitted(&self) -> Result<(), GpuError> {
+        self.wait(self.gir.driver.last_sync_point(gir::Domain::GRAPHICS))
     }
 }
 

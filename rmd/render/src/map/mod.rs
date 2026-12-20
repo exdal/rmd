@@ -1,6 +1,7 @@
 mod areas;
 mod common;
 mod cull;
+mod interaction;
 mod lights;
 mod pipelines;
 mod scene;
@@ -9,20 +10,23 @@ mod sprites;
 #[cfg(test)]
 mod fixtures;
 
+use std::time::Instant;
+
 use ash::vk;
-use gir::Access;
+use gir::{Access, BufferUsage};
 
 pub(crate) use self::common::SPRITE_TEXTURE_CAPACITY;
 use self::{
     cull::{CullView, CulledSprites},
+    interaction::{Interaction, VisibilityId, cursor},
     lights::{LightStore, LightingPush, lit},
     pipelines::Pipelines,
     scene::{CameraPush, Lights, Scene},
     sprites::SpriteStore,
 };
 use crate::{
-    Frame, GpuError,
-    device::{BindlessTable, Device},
+    Frame, GpuError, PickRequest, PickResult,
+    device::{BindlessTable, Device, upload_frame},
 };
 
 pub(crate) struct MapPass {
@@ -30,8 +34,10 @@ pub(crate) struct MapPass {
     lights: LightStore,
     pipelines: Pipelines,
     blur_sampler: vk::Sampler,
+    pick_readback: gir::Buffer,
     area_group_limit: u32,
     culled: Vec<CulledSprites>,
+    highlight_started_at: Instant,
 }
 
 impl MapPass {
@@ -47,14 +53,29 @@ impl MapPass {
             lights.destroy(device);
             pipelines.destroy(device);
         })?;
+        let pick_readback = device
+            .create_buffer(
+                size_of::<u32>() as u64,
+                BufferUsage::STORAGE,
+                gir::MemoryLocation::GPU_TO_CPU,
+                "pick readback",
+            )
+            .inspect_err(|_| {
+                sprites.destroy(device);
+                lights.destroy(device);
+                pipelines.destroy(device);
+                device.destroy_sampler(blur_sampler);
+            })?;
 
         Ok(Self {
             sprites,
             lights,
             pipelines,
             blur_sampler,
+            pick_readback,
             area_group_limit: device.limits.max_compute_work_group_count_x,
             culled: Vec::new(),
+            highlight_started_at: Instant::now(),
         })
     }
 
@@ -63,6 +84,7 @@ impl MapPass {
         self.lights.destroy(device);
         self.pipelines.destroy(device);
         device.destroy_sampler(self.blur_sampler);
+        device.destroy_buffer(self.pick_readback);
     }
 
     pub(crate) fn sync(&mut self, device: &mut Device, frame: &Frame<'_>) -> Result<(), GpuError> {
@@ -78,6 +100,29 @@ impl MapPass {
 
     pub(crate) fn sheets(&self) -> impl Iterator<Item = u32> + '_ {
         self.sprites.sheets()
+    }
+
+    pub(crate) fn pick(&self, frame: &Frame<'_>) -> Option<(usize, PickRequest)> {
+        let index = frame.picking?;
+        let view = frame.map_views.get(index)?;
+        let request = view.interaction.mode.pick()?;
+
+        cursor(view).map(|_| (index, request))
+    }
+
+    pub(crate) fn read_pick(&self, frame: &Frame<'_>, index: usize) -> Result<PickResult, GpuError> {
+        let mut bytes = [0; 4];
+        unsafe { self.pick_readback.read(0, &mut bytes) }?;
+        let base = self
+            .sprites
+            .base(index)
+            .ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
+        let picked = VisibilityId::from_raw(u32::from_ne_bytes(bytes))
+            .and_then(|id| id.sprite_index().checked_sub(base as usize))
+            .and_then(|sprite| frame.map_views.get(index)?.sprite_instances.get(sprite))
+            .map_or(PickResult::Miss, |sprite| PickResult::Hit(sprite.owner));
+
+        Ok(picked)
     }
 
     fn cull(&mut self, frame: &Frame<'_>) -> Result<(), GpuError> {
@@ -130,8 +175,15 @@ impl MapPass {
             tiles
         });
 
+        let picking = self.pick(frame).map(|(index, _)| index);
+        let elapsed = self.highlight_started_at.elapsed();
+
         let mut images = Vec::with_capacity(self.culled.len());
         for (number, ((index, view), culled)) in drawn.zip(&self.culled).enumerate() {
+            let name = format!("map view {number}");
+            let visible = upload_frame(module, BufferUsage::STORAGE, &culled.indices)?;
+            module.set_name(visible, &format!("{name} visible sprite indices"));
+
             let camera = CameraPush::new(view);
             let lights = match (lit(view), tiles) {
                 (Some(lighting), Some(tiles)) => {
@@ -145,23 +197,31 @@ impl MapPass {
                 _ => None,
             };
 
-            images.push(scene::record(
+            let scene = Scene {
+                name: &name,
+                extent: gir::Extent3D::new(view.rect.width, view.rect.height, 1),
+                camera,
+                sprites,
+                visible,
+                culled,
+                show_areas: frame.show_areas,
+                show_area_outlines: frame.show_area_outlines,
+                draws_area_outlines: frame.show_area_outlines || view.focused_area.is_some(),
+                blur_underlays: frame.underlay_depth > 0,
+                blur_sampler: self.blur_sampler,
+                lights,
+            };
+            let image = scene::record(module, &self.pipelines, &scene);
+            interaction::record(
                 module,
                 &self.pipelines,
-                &Scene {
-                    name: &format!("map view {number}"),
-                    extent: gir::Extent3D::new(view.rect.width, view.rect.height, 1),
-                    camera,
-                    sprites,
-                    culled,
-                    show_areas: frame.show_areas,
-                    show_area_outlines: frame.show_area_outlines,
-                    draws_area_outlines: frame.show_area_outlines || view.focused_area.is_some(),
-                    blur_underlays: frame.underlay_depth > 0,
-                    blur_sampler: self.blur_sampler,
-                    lights,
-                },
-            )?);
+                &scene,
+                image,
+                &Interaction::new(view, picking == Some(index), elapsed),
+                self.pick_readback,
+            )?;
+
+            images.push(image);
         }
 
         Ok(images)
