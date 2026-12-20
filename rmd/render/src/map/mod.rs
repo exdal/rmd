@@ -5,6 +5,7 @@ mod guides;
 mod interaction;
 mod lights;
 mod pipelines;
+mod previews;
 mod scene;
 mod sprites;
 
@@ -22,6 +23,7 @@ use self::{
     interaction::{Interaction, VisibilityId, cursor},
     lights::{LightStore, LightingPush, lit},
     pipelines::Pipelines,
+    previews::PreviewStore,
     scene::{CameraPush, Lights, Scene},
     sprites::SpriteStore,
 };
@@ -32,6 +34,7 @@ use crate::{
 
 pub(crate) struct MapPass {
     sprites: SpriteStore,
+    previews: PreviewStore,
     lights: LightStore,
     pipelines: Pipelines,
     blur_sampler: vk::Sampler,
@@ -70,6 +73,7 @@ impl MapPass {
 
         Ok(Self {
             sprites,
+            previews: PreviewStore::new(),
             lights,
             pipelines,
             blur_sampler,
@@ -82,6 +86,7 @@ impl MapPass {
 
     pub(crate) fn destroy(&mut self, device: &Device) {
         self.sprites.destroy(device);
+        self.previews.destroy(device);
         self.lights.destroy(device);
         self.pipelines.destroy(device);
         device.destroy_sampler(self.blur_sampler);
@@ -91,6 +96,7 @@ impl MapPass {
     pub(crate) fn sync(&mut self, device: &mut Device, frame: &Frame<'_>) -> Result<(), GpuError> {
         self.sprites.sync(device, frame)?;
         self.lights.sync(device, frame)?;
+        self.previews.sync(device, frame)?;
 
         self.cull(frame)
     }
@@ -100,7 +106,7 @@ impl MapPass {
     }
 
     pub(crate) fn sheets(&self) -> impl Iterator<Item = u32> + '_ {
-        self.sprites.sheets()
+        self.sprites.sheets().chain(self.previews.sheets())
     }
 
     pub(crate) fn pick(&self, frame: &Frame<'_>) -> Option<(usize, PickRequest)> {
@@ -221,6 +227,12 @@ impl MapPass {
                 &Interaction::new(view, picking == Some(index), elapsed),
                 self.pick_readback,
             )?;
+
+            if let Some(preview) = view.preview.filter(|preview| !preview.sprites.is_empty()) {
+                let uploaded = self.previews.get(number).ok_or(gir::Error::InvalidProgram)?;
+                let camera = CameraPush::shifted(view.camera, preview.offset);
+                previews::record(module, &self.pipelines, uploaded, &camera, frame, image, &name)?;
+            }
 
             images.push(image);
         }

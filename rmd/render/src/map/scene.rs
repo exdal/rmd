@@ -8,7 +8,7 @@ use super::{
     pipelines::Pipelines,
 };
 use crate::{
-    MapViewFrame,
+    Camera, MapViewFrame,
     renderer::{BLACK, TRANSPARENT},
     spec,
 };
@@ -36,16 +36,25 @@ impl CameraPush {
             });
 
         Self {
-            center: [view.camera.x, view.camera.y],
-            viewport: [
-                view.camera.viewport_width.max(1) as f32,
-                view.camera.viewport_height.max(1) as f32,
-            ],
-            zoom: view.camera.zoom,
-            base: 0,
             focused_area_owner: view.focused_area.map(owner_words).unwrap_or([0; 2]),
             placement_flash_owner,
             placement_flash_strength,
+            ..Self::shifted(view.camera, [0.0; 2])
+        }
+    }
+
+    pub(super) fn shifted(camera: Camera, offset: [f32; 2]) -> Self {
+        Self {
+            center: [camera.x - offset[0], camera.y - offset[1]],
+            viewport: [
+                camera.viewport_width.max(1) as f32,
+                camera.viewport_height.max(1) as f32,
+            ],
+            zoom: camera.zoom,
+            base: 0,
+            focused_area_owner: [0; 2],
+            placement_flash_owner: [0; 2],
+            placement_flash_strength: 0.0,
         }
     }
 }
@@ -321,6 +330,24 @@ mod tests {
         SPRITE_OVERLAY_LIGHT_FRAG_SPEC_IDS, SPRITE_SCENE_FRAG, SPRITE_SCENE_FRAG_SPEC_IDS, SPRITE_VERT,
         SPRITE_VERT_SPEC_IDS,
     };
+
+    #[test]
+    fn the_preview_camera_shifts_the_center_and_keeps_the_viewport_drawable() {
+        let camera = Camera {
+            x: 10.0,
+            y: 4.0,
+            zoom: 2.0,
+            viewport_width: 0,
+            viewport_height: 90,
+        };
+        let push = CameraPush::shifted(camera, [3.0, -2.0]);
+
+        assert_eq!(push.center, [7.0, 6.0]);
+        assert_eq!(push.viewport, [1.0, 90.0]);
+        assert_eq!(push.zoom, 2.0);
+        assert_eq!(push.focused_area_owner, [0; 2]);
+        assert_eq!(push.placement_flash_strength, 0.0);
+    }
 
     #[test]
     fn the_blur_push_fills_the_fragment_push_constant_block() {

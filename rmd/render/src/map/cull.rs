@@ -1,5 +1,6 @@
 use super::{
     common::{SPRITE_LIST_AREA_OUTLINE, SPRITE_LIST_OVERLAY_LIGHT, SPRITE_LIST_SCENE, SPRITE_LISTS, owner_words},
+    scene::CameraPush,
     sprites::VisibleRange,
 };
 use crate::{AREA_EDGES_ALL, Frame, MapViewFrame, SpriteInstance, SpriteLighting};
@@ -21,14 +22,15 @@ pub(super) struct CullView {
 
 impl CullView {
     pub(super) fn new(view: &MapViewFrame<'_>, frame: &Frame<'_>) -> Self {
+        Self::from_camera(&CameraPush::new(view), frame)
+    }
+
+    pub(super) fn from_camera(camera: &CameraPush, frame: &Frame<'_>) -> Self {
         Self {
-            center: [view.camera.x, view.camera.y],
-            viewport: [
-                view.camera.viewport_width.max(1) as f32,
-                view.camera.viewport_height.max(1) as f32,
-            ],
-            zoom: view.camera.zoom,
-            focused_area_owner: view.focused_area.map(owner_words).unwrap_or([0; 2]),
+            center: camera.center,
+            viewport: camera.viewport,
+            zoom: camera.zoom,
+            focused_area_owner: camera.focused_area_owner,
             show_areas: frame.show_areas,
             show_area_outlines: frame.show_area_outlines,
         }

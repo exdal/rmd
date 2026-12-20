@@ -36,7 +36,7 @@ pub(super) struct VisibleRange {
 impl SpriteStore {
     pub(super) fn new(device: &Device) -> Result<Self, GpuError> {
         Ok(Self {
-            buffer: allocate(device, MIN_VIEW_CAPACITY)?,
+            buffer: allocate(device, MIN_VIEW_CAPACITY, "sprites")?,
             capacity: MIN_VIEW_CAPACITY,
             views: Vec::new(),
             pending_area_colors: Vec::new(),
@@ -103,7 +103,7 @@ impl SpriteStore {
                 .max(MIN_VIEW_CAPACITY)
                 .checked_next_power_of_two()
                 .ok_or(GpuError::SpriteUploadTooLarge)?;
-            let buffer = allocate(device, capacity)?;
+            let buffer = allocate(device, capacity, "sprites")?;
             device
                 .upload_buffer(buffer, &writes)
                 .inspect_err(|_| device.destroy_buffer(buffer))?;
@@ -220,7 +220,7 @@ impl SpriteStore {
     }
 }
 
-fn allocate(device: &Device, capacity: usize) -> Result<gir::Buffer, GpuError> {
+pub(super) fn allocate(device: &Device, capacity: usize, name: &str) -> Result<gir::Buffer, GpuError> {
     let size = capacity
         .checked_mul(size_of::<GpuSprite>())
         .and_then(|size| u64::try_from(size).ok())
@@ -230,7 +230,7 @@ fn allocate(device: &Device, capacity: usize) -> Result<gir::Buffer, GpuError> {
         size,
         gir::BufferUsage::STORAGE | gir::BufferUsage::TRANSFER_DST,
         gir::MemoryLocation::GPU_ONLY,
-        "sprites",
+        name,
     )
 }
 
@@ -305,7 +305,7 @@ pub(super) fn valid_update_range(range: Option<UpdateRange>, len: usize) -> bool
     range.is_none_or(|range| range.start <= range.end && range.end <= len)
 }
 
-fn sheet_indices(sprites: &[SpriteInstance]) -> Vec<u32> {
+pub(super) fn sheet_indices(sprites: &[SpriteInstance]) -> Vec<u32> {
     let mut sheets = Vec::new();
     note_sheets(&mut sheets, sprites);
 
