@@ -1,6 +1,6 @@
 use super::{
-    sprites::VisibleRange,
     common::{SPRITE_LIST_AREA_OUTLINE, SPRITE_LIST_OVERLAY_LIGHT, SPRITE_LIST_SCENE, SPRITE_LISTS, owner_words},
+    sprites::VisibleRange,
 };
 use crate::{AREA_EDGES_ALL, Frame, MapViewFrame, SpriteInstance, SpriteLighting};
 

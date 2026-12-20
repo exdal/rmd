@@ -106,6 +106,7 @@ impl Renderer {
 
         self.viewports.sync(&self.device, &viewports)?;
         self.map.sync(&mut self.device, frame)?;
+        self.load_sheets(ui, &viewports)?;
 
         let list = self.imgui.prepare(ui, self.swapchain.extent(), &self.sheets)?;
         let mut others = Vec::new();
@@ -193,6 +194,16 @@ impl Renderer {
         }
 
         module.submit()
+    }
+
+    fn load_sheets(&mut self, ui: &DrawData, viewports: &[SecondaryViewport]) -> Result<(), GpuError> {
+        let mut requested = self.map.sheets().collect::<Vec<_>>();
+        imgui::collect_sprite_sheets(ui, &mut requested);
+        for viewport in viewports {
+            imgui::collect_sprite_sheets(viewport.draw_data(), &mut requested);
+        }
+
+        self.sheets.load(&mut self.device, &requested)
     }
 
     fn mark_stale(&mut self) {

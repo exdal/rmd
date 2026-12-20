@@ -1,9 +1,9 @@
 use gir::{Access, BlendPreset, BufferUsage, ImageInfo, ImageUsage, PrimitiveTopology, RenderPass};
 
 use super::{
+    common::{SPRITE_LIST_SCENE, owner_words},
     cull::{CulledSprites, Segment},
     pipelines::Pipelines,
-    common::{SPRITE_LIST_SCENE, owner_words},
 };
 use crate::{MapViewFrame, device::upload_frame, renderer::BLACK, spec};
 

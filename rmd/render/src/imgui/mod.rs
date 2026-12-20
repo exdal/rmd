@@ -4,7 +4,7 @@ mod textures;
 use ash::vk;
 use dear_imgui_rs::{
     TextureId,
-    render::{TextureFeedback, TextureRequest},
+    render::{DrawCmd, DrawData, TextureFeedback, TextureRequest},
 };
 
 pub(crate) use self::draw::DrawList;
@@ -56,6 +56,18 @@ impl ImGuiPass {
 
     pub(crate) fn reset_textures(&mut self, device: &Device) -> Result<(), GpuError> {
         self.textures.reset(device)
+    }
+}
+
+pub(crate) fn collect_sprite_sheets(data: &DrawData, sheets: &mut Vec<u32>) {
+    for list in data.draw_lists() {
+        for command in list.commands() {
+            if let DrawCmd::Elements { cmd_params, .. } = command
+                && let Some(index) = sprite_texture_index(cmd_params.texture_id)
+            {
+                sheets.push(index as u32);
+            }
+        }
     }
 }
 

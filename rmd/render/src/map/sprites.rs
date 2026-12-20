@@ -15,6 +15,7 @@ struct View {
     count: usize,
     capacity: usize,
     ranges: Vec<LevelRange>,
+    sheets: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +83,7 @@ impl SpriteStore {
                 count,
                 capacity,
                 ranges: level_ranges(view.sprite_instances),
+                sheets: sheet_indices(view.sprite_instances),
             });
         }
 
@@ -114,6 +116,10 @@ impl SpriteStore {
         self.views = views;
 
         Ok(())
+    }
+
+    pub(super) fn sheets(&self) -> impl Iterator<Item = u32> + '_ {
+        self.views.iter().flat_map(|view| view.sheets.iter().copied())
     }
 
     // where the view's sprites start in the buffer and which of them its level shows
@@ -170,6 +176,16 @@ impl SpriteStore {
 
             uploaded.revision = view.revision;
             uploaded.count = view.sprite_instances.len();
+        }
+
+        for (index, ranges) in &plans {
+            let sprites = frame.map_views[*index].sprite_instances;
+            let uploaded = &mut self.views[*index];
+            let base = uploaded.base as usize;
+
+            for range in ranges {
+                note_sheets(&mut uploaded.sheets, &sprites[range.start - base..range.end - base]);
+            }
         }
 
         Ok(true)
@@ -258,6 +274,19 @@ fn merged_ranges(ranges: impl Iterator<Item = UpdateRange>) -> Vec<UpdateRange> 
 
 fn valid_update_range(range: Option<UpdateRange>, len: usize) -> bool {
     range.is_none_or(|range| range.start <= range.end && range.end <= len)
+}
+
+fn sheet_indices(sprites: &[SpriteInstance]) -> Vec<u32> {
+    let mut sheets = Vec::new();
+    note_sheets(&mut sheets, sprites);
+
+    sheets
+}
+
+fn note_sheets(sheets: &mut Vec<u32>, sprites: &[SpriteInstance]) {
+    sheets.extend(sprites.iter().map(|sprite| sprite.texture.index));
+    sheets.sort_unstable();
+    sheets.dedup();
 }
 
 fn level_ranges(sprite_instances: &[SpriteInstance]) -> Vec<LevelRange> {
@@ -496,6 +525,7 @@ mod tests {
             count,
             capacity,
             ranges: Vec::new(),
+            sheets: Vec::new(),
         }
     }
 
@@ -505,6 +535,21 @@ mod tests {
             pending_updates: updates,
             ..map_view(sprites)
         }
+    }
+
+    #[test]
+    fn noted_sheets_stay_sorted_and_unique() {
+        let sprite = |index| {
+            let mut sprite = sprite(1);
+            sprite.texture.index = index;
+
+            sprite
+        };
+        let mut sheets = sheet_indices(&[sprite(4), sprite(1), sprite(4)]);
+        assert_eq!(sheets, [1, 4]);
+
+        note_sheets(&mut sheets, &[sprite(9), sprite(1)]);
+        assert_eq!(sheets, [1, 4, 9]);
     }
 
     #[test]

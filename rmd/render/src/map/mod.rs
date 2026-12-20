@@ -1,8 +1,8 @@
+mod common;
 mod cull;
 mod pipelines;
 mod scene;
 mod sprites;
-mod common;
 
 #[cfg(test)]
 mod fixtures;
@@ -49,6 +49,10 @@ impl MapPass {
         self.sprites.sync(device, frame)?;
 
         self.cull(frame)
+    }
+
+    pub(crate) fn sheets(&self) -> impl Iterator<Item = u32> + '_ {
+        self.sprites.sheets()
     }
 
     fn cull(&mut self, frame: &Frame<'_>) -> Result<(), GpuError> {
