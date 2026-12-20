@@ -3,6 +3,7 @@ mod device;
 pub mod error;
 mod frame;
 mod renderer;
+mod sheets;
 pub mod texture;
 mod viewport;
 

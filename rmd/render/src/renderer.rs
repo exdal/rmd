@@ -4,7 +4,9 @@ use dear_imgui_rs::{
 };
 
 use crate::{
-    CapturedImage, Device, Frame, GpuError, PickRequest, PickResult, SecondaryViewport, device::Swapchain,
+    CapturedImage, Device, Frame, GpuError, PickRequest, PickResult, SecondaryViewport,
+    device::{Swapchain, check_record_errors},
+    sheets::SheetCache,
     texture::TextureCatalog,
 };
 
@@ -17,6 +19,7 @@ pub struct Renderer {
     swapchain: Swapchain,
     size: [u32; 2],
     is_stale: bool,
+    sheets: SheetCache,
     // last, everything above runs on it
     device: Device,
 }
@@ -30,16 +33,18 @@ impl Renderer {
         TextureId::new(SPRITE_TEXTURE_TAG | index as u64)
     }
 
-    pub fn new(device: Device, width: u32, height: u32, _texture_capacity: usize) -> Result<Self, GpuError> {
+    pub fn new(mut device: Device, width: u32, height: u32, texture_capacity: usize) -> Result<Self, GpuError> {
         let size = [width.max(1), height.max(1)];
         let frames = gir::Context::new(device.driver())?;
         let swapchain = device.create_swapchain(device.surface(), size, None)?;
+        let sheets = SheetCache::new(&mut device, texture_capacity)?;
 
         Ok(Self {
             frames,
             swapchain,
             size,
             is_stale: false,
+            sheets,
             device,
         })
     }
@@ -54,11 +59,11 @@ impl Renderer {
     }
 
     pub fn texture_capacity(&self) -> usize {
-        todo!()
+        self.sheets.capacity()
     }
 
-    pub fn set_textures(&mut self, _catalog: &TextureCatalog) -> Result<(), GpuError> {
-        todo!()
+    pub fn set_textures(&mut self, catalog: &TextureCatalog) -> Result<(), GpuError> {
+        self.sheets.set_catalog(&mut self.device, catalog)
     }
 
     /// `platform_windows` runs once the frame's textures are reconciled, updates ImGui's platform
@@ -72,15 +77,24 @@ impl Renderer {
         }
 
         let errors = self.frames.stats().record_errors;
+
         let mut module = self.frames.begin()?;
         let target = self.swapchain.acquire(&mut module);
         module.clear(target, &BLACK);
         module.present(target);
+
+        for &point in self.sheets.pending() {
+            module.after(point);
+        }
+
         let submitted = module.submit();
-        check_record_errors(&self.frames, errors);
+        check_record_errors(&self.frames, errors, "frame");
 
         match submitted {
-            Ok(submitted) => self.is_stale |= submitted.suboptimal,
+            Ok(submitted) => {
+                self.is_stale |= submitted.suboptimal;
+                self.sheets.settle();
+            },
             Err(gir::Error::OutOfDate) => self.is_stale = true,
             Err(error) => return Err(error.into()),
         }
@@ -117,13 +131,5 @@ impl Renderer {
 impl Drop for Renderer {
     fn drop(&mut self) {
         let _ = self.device.wait_idle();
-    }
-}
-
-fn check_record_errors(context: &gir::Context, before: u64) {
-    let errors = context.stats().record_errors.saturating_sub(before);
-    if errors > 0 {
-        log::error!("gir: frame had {errors} recording errors");
-        debug_assert!(errors == 0, "gir: frame had {errors} recording errors");
     }
 }
