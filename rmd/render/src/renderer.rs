@@ -8,12 +8,13 @@ use crate::{
     CapturedImage, Device, Frame, GpuError, PickRequest, PickResult, SecondaryViewport,
     device::{Swapchain, check_record_errors},
     imgui::{self, DrawList, ImGuiPass},
+    map,
     sheets::SheetCache,
     texture::TextureCatalog,
     viewport::Viewports,
 };
 
-const BLACK: gir::ClearValue = gir::ClearValue::color_f32([0.0, 0.0, 0.0, 1.0]);
+pub(crate) const BLACK: gir::ClearValue = gir::ClearValue::color_f32([0.0, 0.0, 0.0, 1.0]);
 
 pub struct Renderer {
     frames: gir::Context,
@@ -90,7 +91,7 @@ impl Renderer {
 
     /// `viewports` are the secondary windows to draw alongside the main one.
     pub fn draw(
-        &mut self, _frame: &Frame<'_>, ui: &DrawData, viewports: Vec<SecondaryViewport>,
+        &mut self, frame: &Frame<'_>, ui: &DrawData, viewports: Vec<SecondaryViewport>,
     ) -> Result<Option<(usize, PickRequest, PickResult)>, GpuError> {
         if self.is_stale {
             self.recreate_swapchain()?;
@@ -114,7 +115,7 @@ impl Renderer {
 
         let errors = self.frames.stats().record_errors;
         let last_sync_point = self.frames.last_sync_point();
-        let submitted = self.record_frame(&list, &others);
+        let submitted = self.record_frame(frame, &list, &others);
         check_record_errors(&self.frames, errors, "frame");
         // the frame may have gone out before its present failed
         let went_out = self.frames.last_sync_point() != last_sync_point;
@@ -164,17 +165,18 @@ impl Renderer {
         self.imgui.reset_textures(&self.device)
     }
 
-    fn record_frame(&mut self, list: &DrawList, others: &[DrawList]) -> gir::Result<gir::Submitted> {
+    fn record_frame(&mut self, frame: &Frame<'_>, list: &DrawList, others: &[DrawList]) -> gir::Result<gir::Submitted> {
         let mut module = self.frames.begin()?;
+        let map_views = map::record(&mut module, frame);
         let target = self.swapchain.acquire(&mut module);
         module.clear(target, &BLACK);
-        self.imgui.record(&mut module, target, list, &[])?;
+        self.imgui.record(&mut module, target, list, &map_views)?;
         module.present(target);
 
         for ((_, swapchain), list) in self.viewports.targets().zip(others) {
             let target = swapchain.acquire(&mut module);
             module.clear(target, &BLACK);
-            self.imgui.record(&mut module, target, list, &[])?;
+            self.imgui.record(&mut module, target, list, &map_views)?;
             module.present(target);
         }
 

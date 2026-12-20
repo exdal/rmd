@@ -3,6 +3,7 @@ mod device;
 pub mod error;
 mod frame;
 mod imgui;
+mod map;
 mod renderer;
 mod shaders;
 mod sheets;
