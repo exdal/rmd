@@ -1,3 +1,4 @@
+use ash::vk;
 use dear_imgui_rs::{
     TextureId,
     render::{DrawData, PendingFrame, ReconciledFrame as ImGuiFrame},
@@ -9,6 +10,7 @@ use crate::{
     imgui::{self, DrawList, ImGuiPass},
     sheets::SheetCache,
     texture::TextureCatalog,
+    viewport::Viewports,
 };
 
 const BLACK: gir::ClearValue = gir::ClearValue::color_f32([0.0, 0.0, 0.0, 1.0]);
@@ -20,6 +22,7 @@ pub struct Renderer {
     is_stale: bool,
     sheets: SheetCache,
     imgui: ImGuiPass,
+    viewports: Viewports,
     // last, everything above runs on it
     device: Device,
 }
@@ -51,6 +54,7 @@ impl Renderer {
             is_stale: false,
             sheets,
             imgui,
+            viewports: Viewports::new(),
             device,
         })
     }
@@ -86,28 +90,45 @@ impl Renderer {
 
     /// `viewports` are the secondary windows to draw alongside the main one.
     pub fn draw(
-        &mut self, _frame: &Frame<'_>, ui: &DrawData, _viewports: Vec<SecondaryViewport>,
+        &mut self, _frame: &Frame<'_>, ui: &DrawData, viewports: Vec<SecondaryViewport>,
     ) -> Result<Option<(usize, PickRequest, PickResult)>, GpuError> {
         if self.is_stale {
             self.recreate_swapchain()?;
         }
 
+        self.viewports.sync(&self.device, &viewports)?;
+
         let list = self.imgui.prepare(ui, self.swapchain.extent(), &self.sheets)?;
+        let mut others = Vec::new();
+        for (id, swapchain) in self.viewports.targets() {
+            let viewport = viewports
+                .iter()
+                .find(|viewport| viewport.id() == id)
+                .ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
+
+            others.push(
+                self.imgui
+                    .prepare(viewport.draw_data(), swapchain.extent(), &self.sheets)?,
+            );
+        }
+
         let errors = self.frames.stats().record_errors;
         let last_sync_point = self.frames.last_sync_point();
-        let submitted = self.record_frame(&list);
+        let submitted = self.record_frame(&list, &others);
         check_record_errors(&self.frames, errors, "frame");
         // the frame may have gone out before its present failed
         let went_out = self.frames.last_sync_point() != last_sync_point;
 
         let ran = match submitted {
             Ok(submitted) => {
-                self.is_stale |= submitted.suboptimal;
+                if submitted.suboptimal {
+                    self.mark_stale();
+                }
 
                 true
             },
             Err(gir::Error::OutOfDate) => {
-                self.is_stale = true;
+                self.mark_stale();
 
                 went_out
             },
@@ -129,25 +150,44 @@ impl Renderer {
     }
 
     pub fn release_viewports(&mut self) -> Result<(), GpuError> {
-        todo!()
+        if self.viewports.targets().next().is_none() {
+            return Ok(());
+        }
+
+        self.device.wait_idle()?;
+        self.viewports.release(&self.device);
+
+        Ok(())
     }
 
     pub fn reset_imgui_textures(&mut self) -> Result<(), GpuError> {
         self.imgui.reset_textures(&self.device)
     }
 
-    fn record_frame(&mut self, list: &DrawList) -> gir::Result<gir::Submitted> {
+    fn record_frame(&mut self, list: &DrawList, others: &[DrawList]) -> gir::Result<gir::Submitted> {
         let mut module = self.frames.begin()?;
         let target = self.swapchain.acquire(&mut module);
         module.clear(target, &BLACK);
         self.imgui.record(&mut module, target, list, &[])?;
         module.present(target);
 
+        for ((_, swapchain), list) in self.viewports.targets().zip(others) {
+            let target = swapchain.acquire(&mut module);
+            module.clear(target, &BLACK);
+            self.imgui.record(&mut module, target, list, &[])?;
+            module.present(target);
+        }
+
         for &point in self.device.pending_uploads() {
             module.after(point);
         }
 
         module.submit()
+    }
+
+    fn mark_stale(&mut self) {
+        self.is_stale = true;
+        self.viewports.mark_stale();
     }
 
     fn recreate_swapchain(&mut self) -> Result<(), GpuError> {
@@ -167,6 +207,7 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         let _ = self.device.wait_idle();
         self.imgui.destroy(&self.device);
+        self.viewports.release(&self.device);
         self.sheets.destroy(&self.device);
         self.device.destroy_swapchain(self.swapchain);
     }

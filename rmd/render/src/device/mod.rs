@@ -79,6 +79,16 @@ impl Device {
         self.vulkan.surface
     }
 
+    pub(crate) fn create_surface(
+        &self, window: RawWindowHandle, display: RawDisplayHandle,
+    ) -> Result<vk::SurfaceKHR, GpuError> {
+        surface::create(&self.vulkan.instance, window, display)
+    }
+
+    pub(crate) fn destroy_surface(&self, surface: vk::SurfaceKHR) {
+        unsafe { self.vulkan.instance.surfaces().destroy_surface(surface, None) };
+    }
+
     pub(crate) fn create_swapchain(
         &self, surface: vk::SurfaceKHR, size: [u32; 2], old: Option<&Swapchain>,
     ) -> Result<Swapchain, GpuError> {
