@@ -1,3 +1,4 @@
+mod areas;
 mod common;
 mod cull;
 mod lights;
@@ -29,6 +30,7 @@ pub(crate) struct MapPass {
     lights: LightStore,
     pipelines: Pipelines,
     blur_sampler: vk::Sampler,
+    area_group_limit: u32,
     culled: Vec<CulledSprites>,
 }
 
@@ -51,6 +53,7 @@ impl MapPass {
             lights,
             pipelines,
             blur_sampler,
+            area_group_limit: device.limits.max_compute_work_group_count_x,
             culled: Vec::new(),
         })
     }
@@ -67,6 +70,10 @@ impl MapPass {
         self.lights.sync(device, frame)?;
 
         self.cull(frame)
+    }
+
+    pub(crate) fn settle(&mut self) {
+        self.sprites.settle();
     }
 
     pub(crate) fn sheets(&self) -> impl Iterator<Item = u32> + '_ {
@@ -100,6 +107,13 @@ impl MapPass {
             Access::COMPUTE_READ | Access::VERTEX_READ | Access::FRAGMENT_READ,
         );
         module.set_name(sprites, "sprites");
+        areas::record(
+            module,
+            self.pipelines.area_color,
+            sprites,
+            self.area_group_limit,
+            self.sprites.pending_area_colors(),
+        )?;
 
         let drawn = frame
             .map_views
@@ -142,6 +156,7 @@ impl MapPass {
                     culled,
                     show_areas: frame.show_areas,
                     show_area_outlines: frame.show_area_outlines,
+                    draws_area_outlines: frame.show_area_outlines || view.focused_area.is_some(),
                     blur_underlays: frame.underlay_depth > 0,
                     blur_sampler: self.blur_sampler,
                     lights,

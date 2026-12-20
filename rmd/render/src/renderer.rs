@@ -149,6 +149,7 @@ impl Renderer {
 
         if ran {
             self.device.settle_uploads();
+            self.map.settle();
         }
 
         Ok(None)

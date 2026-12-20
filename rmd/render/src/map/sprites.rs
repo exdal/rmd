@@ -7,6 +7,7 @@ pub(super) struct SpriteStore {
     buffer: gir::Buffer,
     capacity: usize,
     views: Vec<View>,
+    pending_area_colors: Vec<UpdateRange>,
 }
 
 struct View {
@@ -38,6 +39,7 @@ impl SpriteStore {
             buffer: allocate(device, MIN_VIEW_CAPACITY)?,
             capacity: MIN_VIEW_CAPACITY,
             views: Vec::new(),
+            pending_area_colors: Vec::new(),
         })
     }
 
@@ -113,9 +115,24 @@ impl SpriteStore {
             device.upload_buffer(self.buffer, &writes)?;
         }
 
+        self.pending_area_colors = views
+            .iter()
+            .map(|view| UpdateRange {
+                start: view.base as usize,
+                end: view.base as usize + view.count,
+            })
+            .collect();
         self.views = views;
 
         Ok(())
+    }
+
+    pub(super) fn pending_area_colors(&self) -> &[UpdateRange] {
+        &self.pending_area_colors
+    }
+
+    pub(super) fn settle(&mut self) {
+        self.pending_area_colors.clear();
     }
 
     pub(super) fn sheets(&self) -> impl Iterator<Item = u32> + '_ {
@@ -166,6 +183,13 @@ impl SpriteStore {
         }
 
         device.upload_buffer(self.buffer, &writes)?;
+
+        self.pending_area_colors = merged_ranges(
+            self.pending_area_colors
+                .iter()
+                .copied()
+                .chain(plans.iter().flat_map(|(_, ranges)| ranges.iter().copied())),
+        );
 
         for (index, _) in &plans {
             let view = &frame.map_views[*index];

@@ -10,6 +10,8 @@ pub(super) struct Pipelines {
     pub(super) lighting: gir::PipelineId,
     pub(super) resolve: gir::PipelineId,
     pub(super) blur: gir::PipelineId,
+    pub(super) sprite: gir::PipelineId,
+    pub(super) area_color: gir::PipelineId,
 }
 
 impl Pipelines {
@@ -51,6 +53,25 @@ impl Pipelines {
                 device.destroy_pipeline(lighting);
                 device.destroy_pipeline(resolve);
             })?;
+        let sprite = device
+            .create_pipeline("sprite", &[shaders::SPRITE_VERT, shaders::SPRITE_FRAG], Some(table))
+            .inspect_err(|_| {
+                device.destroy_pipeline(scene);
+                device.destroy_pipeline(overlay_light);
+                device.destroy_pipeline(lighting);
+                device.destroy_pipeline(resolve);
+                device.destroy_pipeline(blur);
+            })?;
+        let area_color = device
+            .create_pipeline("area color", &[shaders::AREA_COLOR_COMP], Some(table))
+            .inspect_err(|_| {
+                device.destroy_pipeline(scene);
+                device.destroy_pipeline(overlay_light);
+                device.destroy_pipeline(lighting);
+                device.destroy_pipeline(resolve);
+                device.destroy_pipeline(blur);
+                device.destroy_pipeline(sprite);
+            })?;
 
         Ok(Self {
             scene,
@@ -58,6 +79,8 @@ impl Pipelines {
             lighting,
             resolve,
             blur,
+            sprite,
+            area_color,
         })
     }
 
@@ -67,6 +90,8 @@ impl Pipelines {
         device.destroy_pipeline(self.lighting);
         device.destroy_pipeline(self.resolve);
         device.destroy_pipeline(self.blur);
+        device.destroy_pipeline(self.sprite);
+        device.destroy_pipeline(self.area_color);
     }
 }
 

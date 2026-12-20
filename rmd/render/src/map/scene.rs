@@ -4,7 +4,7 @@ use gir::{
 };
 
 use super::{
-    common::{SPRITE_LIST_OVERLAY_LIGHT, SPRITE_LIST_SCENE, owner_words},
+    common::{SPRITE_LIST_AREA_OUTLINE, SPRITE_LIST_OVERLAY_LIGHT, SPRITE_LIST_SCENE, owner_words},
     cull::CulledSprites,
     lights::LightingPush,
     pipelines::Pipelines,
@@ -93,6 +93,7 @@ pub(super) struct Scene<'a> {
     pub(super) culled: &'a CulledSprites,
     pub(super) show_areas: bool,
     pub(super) show_area_outlines: bool,
+    pub(super) draws_area_outlines: bool,
     pub(super) blur_underlays: bool,
     pub(super) blur_sampler: vk::Sampler,
     pub(super) lights: Option<Lights>,
@@ -186,7 +187,63 @@ pub(super) fn record(
     });
     module.clear(resolved, &BLACK);
 
-    let Some((lights, level_depth)) = scene.lights.as_ref().zip(level_depth) else {
+    if let Some((lights, level_depth)) = scene.lights.as_ref().zip(level_depth) {
+        let overlay_lightmap = module.transient_image(&ImageInfo {
+            extent: scene.extent,
+            format: gir::Format::RGBA16_FLOAT,
+            usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::SAMPLED,
+            name: Some(&format!("{name} overlay lightmap")),
+            ..Default::default()
+        });
+        module.clear(overlay_lightmap, &BLACK);
+
+        let underlays = scene.culled.segment(SPRITE_LIST_OVERLAY_LIGHT, false);
+        let active = scene.culled.segment(SPRITE_LIST_OVERLAY_LIGHT, true);
+        module
+            .begin_rendering(&[
+                (overlay_lightmap, Access::COLOR_RW),
+                (level_depth, Access::DEPTH_STENCIL_RW),
+                (visible, Access::VERTEX_READ),
+            ])
+            .with_name(&format!("{name} overlay lights"))
+            .bind_graphics_pipeline(pipelines.overlay_light)
+            .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
+            .broadcast_color_blend_preset(BlendPreset::ADDITIVE)
+            .set_depth(&LEVEL_DEPTH_EQUAL)
+            .bind_buffer(0, 1, scene.sprites)
+            .bind_buffer(0, 2, visible)
+            .specialize(spec::SHOW_AREAS, scene.show_areas)
+            .specialize(spec::SHOW_AREA_OUTLINES, scene.show_area_outlines)
+            .push_constants(
+                0,
+                &CameraPush {
+                    base: underlays.offset,
+                    ..scene.camera
+                },
+            )
+            .draw(4, underlays.count)
+            .push_constants(
+                0,
+                &CameraPush {
+                    base: active.offset,
+                    ..scene.camera
+                },
+            )
+            .draw(4, active.count);
+
+        module
+            .begin_rendering(&[(resolved, Access::COLOR_RW)])
+            .with_name(&format!("{name} static lighting"))
+            .bind_graphics_pipeline(pipelines.lighting)
+            .broadcast_color_blend_preset(BlendPreset::OFF)
+            .bind_image(0, 0, color)
+            .bind_buffer(0, 1, lights.tiles)
+            .bind_image(0, 2, emissive)
+            .bind_image(0, 3, overlay_lightmap)
+            .bind_image(0, 4, level_depth)
+            .push_constants(0, &lights.push)
+            .draw(3, 1);
+    } else {
         module
             .begin_rendering(&[(resolved, Access::COLOR_RW)])
             .with_name(&format!("{name} scene resolve"))
@@ -194,65 +251,30 @@ pub(super) fn record(
             .broadcast_color_blend_preset(BlendPreset::OFF)
             .bind_image(0, 0, color)
             .draw(3, 1);
+    }
 
-        return Ok(resolved);
-    };
-
-    let overlay_lightmap = module.transient_image(&ImageInfo {
-        extent: scene.extent,
-        format: gir::Format::RGBA16_FLOAT,
-        usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::SAMPLED,
-        name: Some(&format!("{name} overlay lightmap")),
-        ..Default::default()
-    });
-    module.clear(overlay_lightmap, &BLACK);
-
-    let underlays = scene.culled.segment(SPRITE_LIST_OVERLAY_LIGHT, false);
-    let active = scene.culled.segment(SPRITE_LIST_OVERLAY_LIGHT, true);
-    module
-        .begin_rendering(&[
-            (overlay_lightmap, Access::COLOR_RW),
-            (level_depth, Access::DEPTH_STENCIL_RW),
-            (visible, Access::VERTEX_READ),
-        ])
-        .with_name(&format!("{name} overlay lights"))
-        .bind_graphics_pipeline(pipelines.overlay_light)
-        .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
-        .broadcast_color_blend_preset(BlendPreset::ADDITIVE)
-        .set_depth(&LEVEL_DEPTH_EQUAL)
-        .bind_buffer(0, 1, scene.sprites)
-        .bind_buffer(0, 2, visible)
-        .specialize(spec::SHOW_AREAS, scene.show_areas)
-        .specialize(spec::SHOW_AREA_OUTLINES, scene.show_area_outlines)
-        .push_constants(
-            0,
-            &CameraPush {
-                base: underlays.offset,
-                ..scene.camera
-            },
-        )
-        .draw(4, underlays.count)
-        .push_constants(
-            0,
-            &CameraPush {
-                base: active.offset,
-                ..scene.camera
-            },
-        )
-        .draw(4, active.count);
-
-    module
-        .begin_rendering(&[(resolved, Access::COLOR_RW)])
-        .with_name(&format!("{name} static lighting"))
-        .bind_graphics_pipeline(pipelines.lighting)
-        .broadcast_color_blend_preset(BlendPreset::OFF)
-        .bind_image(0, 0, color)
-        .bind_buffer(0, 1, lights.tiles)
-        .bind_image(0, 2, emissive)
-        .bind_image(0, 3, overlay_lightmap)
-        .bind_image(0, 4, level_depth)
-        .push_constants(0, &lights.push)
-        .draw(3, 1);
+    if scene.draws_area_outlines {
+        let outlines = scene.culled.segment(SPRITE_LIST_AREA_OUTLINE, true);
+        module
+            .begin_rendering(&[(resolved, Access::COLOR_RW), (visible, Access::VERTEX_READ)])
+            .with_name(&format!("{name} area outlines"))
+            .bind_graphics_pipeline(pipelines.sprite)
+            .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
+            .broadcast_color_blend_preset(BlendPreset::PREMULTIPLIED_ALPHA_BLEND)
+            .bind_buffer(0, 1, scene.sprites)
+            .bind_buffer(0, 2, visible)
+            .specialize(spec::SHOW_AREAS, scene.show_areas)
+            .specialize(spec::SHOW_AREA_OUTLINES, scene.show_area_outlines)
+            .specialize(spec::SPRITE_EDGE_ONLY, true)
+            .push_constants(
+                0,
+                &CameraPush {
+                    base: outlines.offset,
+                    ..scene.camera
+                },
+            )
+            .draw(4, outlines.count);
+    }
 
     Ok(resolved)
 }
@@ -301,8 +323,9 @@ mod tests {
 
     use super::*;
     use crate::shaders::{
-        BLUR_FRAG, BLUR_VERT, SPRITE_OVERLAY_LIGHT_FRAG, SPRITE_OVERLAY_LIGHT_FRAG_SPEC_IDS, SPRITE_SCENE_FRAG,
-        SPRITE_SCENE_FRAG_SPEC_IDS, SPRITE_VERT, SPRITE_VERT_SPEC_IDS,
+        BLUR_FRAG, BLUR_VERT, SPRITE_FRAG, SPRITE_FRAG_SPEC_IDS, SPRITE_OVERLAY_LIGHT_FRAG,
+        SPRITE_OVERLAY_LIGHT_FRAG_SPEC_IDS, SPRITE_SCENE_FRAG, SPRITE_SCENE_FRAG_SPEC_IDS, SPRITE_VERT,
+        SPRITE_VERT_SPEC_IDS,
     };
 
     #[test]
@@ -353,7 +376,7 @@ mod tests {
 
     #[test]
     fn the_sprite_fragment_shaders_read_the_sprites_and_the_bindless_textures() {
-        for shader in [SPRITE_SCENE_FRAG, SPRITE_OVERLAY_LIGHT_FRAG] {
+        for shader in [SPRITE_SCENE_FRAG, SPRITE_OVERLAY_LIGHT_FRAG, SPRITE_FRAG] {
             let mut slots = shader
                 .reflection
                 .bindings
@@ -370,6 +393,8 @@ mod tests {
     fn the_shaders_declare_the_constants_the_pass_specializes() {
         assert!(SPRITE_VERT_SPEC_IDS.contains(&spec::SHOW_AREAS));
         assert!(SPRITE_VERT_SPEC_IDS.contains(&spec::SHOW_AREA_OUTLINES));
+        assert!(SPRITE_FRAG_SPEC_IDS.contains(&spec::SPRITE_EDGE_ONLY));
+        assert!(SPRITE_FRAG_SPEC_IDS.contains(&spec::SHOW_AREAS));
         assert!(SPRITE_SCENE_FRAG_SPEC_IDS.contains(&spec::SHOW_AREAS));
         assert!(SPRITE_OVERLAY_LIGHT_FRAG_SPEC_IDS.contains(&spec::SHOW_AREAS));
     }
