@@ -249,7 +249,7 @@ fn plan_sprite_update(uploaded: &View, view: &MapViewFrame<'_>) -> Option<Vec<Up
     )
 }
 
-fn updates_since<T>(updates: &[T], uploaded: u64, previous_revision: impl Fn(&T) -> u64) -> Option<&[T]> {
+pub(super) fn updates_since<T>(updates: &[T], uploaded: u64, previous_revision: impl Fn(&T) -> u64) -> Option<&[T]> {
     let start = updates
         .iter()
         .position(|update| previous_revision(update) == uploaded)?;
@@ -257,7 +257,7 @@ fn updates_since<T>(updates: &[T], uploaded: u64, previous_revision: impl Fn(&T)
     Some(&updates[start..])
 }
 
-fn merged_ranges(ranges: impl Iterator<Item = UpdateRange>) -> Vec<UpdateRange> {
+pub(super) fn merged_ranges(ranges: impl Iterator<Item = UpdateRange>) -> Vec<UpdateRange> {
     let mut ranges = ranges.collect::<Vec<_>>();
     ranges.sort_unstable_by_key(|range| range.start);
     ranges.dedup_by(|next, kept| {
@@ -272,7 +272,7 @@ fn merged_ranges(ranges: impl Iterator<Item = UpdateRange>) -> Vec<UpdateRange> 
     ranges
 }
 
-fn valid_update_range(range: Option<UpdateRange>, len: usize) -> bool {
+pub(super) fn valid_update_range(range: Option<UpdateRange>, len: usize) -> bool {
     range.is_none_or(|range| range.start <= range.end && range.end <= len)
 }
 

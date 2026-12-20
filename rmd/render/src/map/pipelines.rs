@@ -6,6 +6,8 @@ use crate::{
 
 pub(super) struct Pipelines {
     pub(super) scene: gir::PipelineId,
+    pub(super) overlay_light: gir::PipelineId,
+    pub(super) lighting: gir::PipelineId,
     pub(super) resolve: gir::PipelineId,
     pub(super) blur: gir::PipelineId,
 }
@@ -17,25 +19,52 @@ impl Pipelines {
             &[shaders::SPRITE_VERT, shaders::SPRITE_SCENE_FRAG],
             Some(table),
         )?;
+        let overlay_light = device
+            .create_pipeline(
+                "sprite overlay light",
+                &[shaders::SPRITE_VERT, shaders::SPRITE_OVERLAY_LIGHT_FRAG],
+                Some(table),
+            )
+            .inspect_err(|_| device.destroy_pipeline(scene))?;
+        let lighting = device
+            .create_pipeline("lighting", &[shaders::LIGHTING_VERT, shaders::LIGHTING_FRAG], None)
+            .inspect_err(|_| {
+                device.destroy_pipeline(scene);
+                device.destroy_pipeline(overlay_light);
+            })?;
         let resolve = device
             .create_pipeline(
                 "scene resolve",
                 &[shaders::LIGHTING_VERT, shaders::SCENE_RESOLVE_FRAG],
                 None,
             )
-            .inspect_err(|_| device.destroy_pipeline(scene))?;
+            .inspect_err(|_| {
+                device.destroy_pipeline(scene);
+                device.destroy_pipeline(overlay_light);
+                device.destroy_pipeline(lighting);
+            })?;
         let blur = device
             .create_pipeline("blur", &[shaders::BLUR_VERT, shaders::BLUR_FRAG], None)
             .inspect_err(|_| {
                 device.destroy_pipeline(scene);
+                device.destroy_pipeline(overlay_light);
+                device.destroy_pipeline(lighting);
                 device.destroy_pipeline(resolve);
             })?;
 
-        Ok(Self { scene, resolve, blur })
+        Ok(Self {
+            scene,
+            overlay_light,
+            lighting,
+            resolve,
+            blur,
+        })
     }
 
     pub(super) fn destroy(&self, device: &Device) {
         device.destroy_pipeline(self.scene);
+        device.destroy_pipeline(self.overlay_light);
+        device.destroy_pipeline(self.lighting);
         device.destroy_pipeline(self.resolve);
         device.destroy_pipeline(self.blur);
     }
@@ -45,7 +74,20 @@ impl Pipelines {
 mod tests {
     use gir::{DescriptorType, DescriptorUsage};
 
-    use crate::shaders::{LIGHTING_VERT, SCENE_RESOLVE_FRAG};
+    use crate::shaders::{LIGHTING_FRAG, LIGHTING_VERT, SCENE_RESOLVE_FRAG};
+
+    #[test]
+    fn the_lighting_shader_reads_the_scene_the_tiles_and_the_light_attachments() {
+        let mut slots = LIGHTING_FRAG
+            .reflection
+            .bindings
+            .iter()
+            .map(|binding| (binding.set, binding.binding))
+            .collect::<Vec<_>>();
+        slots.sort_unstable();
+
+        assert_eq!(slots, [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)]);
+    }
 
     #[test]
     fn the_scene_resolve_reads_only_the_scene() {

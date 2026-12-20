@@ -1,6 +1,6 @@
 use prefab::PrefabInstanceId;
 
-use crate::{AREA_EDGES_ALL, GpuError, SpriteInstance, SpriteLighting, UpdateRange};
+use crate::{AREA_EDGES_ALL, GpuError, LightTile, SpriteInstance, SpriteLighting, UpdateRange};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -15,6 +15,12 @@ pub(super) struct GpuSprite {
     texture_flags: u32,
     transform: [u32; 2],
     node_pickable: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct GpuLightTile {
+    corners: [u32; 4],
 }
 
 const SPRITE_FLAG_AREA: u32 = 1;
@@ -39,6 +45,25 @@ pub(super) fn gpu_sprite_offset(start: usize) -> Result<u64, GpuError> {
         .checked_mul(size_of::<GpuSprite>())
         .and_then(|offset| u64::try_from(offset).ok())
         .ok_or(GpuError::SpriteUploadTooLarge)
+}
+
+pub(super) fn gpu_light_offset(start: usize) -> Result<u64, GpuError> {
+    start
+        .checked_mul(size_of::<GpuLightTile>())
+        .and_then(|offset| u64::try_from(offset).ok())
+        .ok_or(GpuError::SpriteUploadTooLarge)
+}
+
+pub(super) fn gpu_light_tile(index: usize, tile: &LightTile) -> Result<GpuLightTile, GpuError> {
+    let mut corners = [0; 4];
+    for (packed, corner) in corners.iter_mut().zip(tile.corners) {
+        *packed = pack_unorm4x8([corner[0], corner[1], corner[2], 1.0]).ok_or(GpuError::SpritePackingOutOfRange {
+            sprite: index,
+            field: "light color",
+        })?;
+    }
+
+    Ok(GpuLightTile { corners })
 }
 
 pub(super) fn gpu_sprite_range(sprites: &[SpriteInstance], range: UpdateRange) -> Result<Vec<GpuSprite>, GpuError> {
@@ -307,6 +332,19 @@ mod tests {
             subtract.texture_flags >> SPRITE_FLAGS_SHIFT,
             SPRITE_FLAG_OVERLAY_LIGHT_SUBTRACT
         );
+    }
+
+    #[test]
+    fn light_tiles_use_four_rgb_unorm8_corners() {
+        let tile = LightTile {
+            corners: [[1.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 1.0], [0.25; 3]],
+        };
+        let packed = gpu_light_tile(0, &tile).expect("pack light tile");
+
+        assert_eq!(size_of_val(&packed), 16);
+        assert_eq!(packed.corners[0], 0xff00_00ff);
+        assert_eq!(packed.corners[1], 0xff00_8000);
+        assert_eq!(packed.corners[2], 0xffff_0000);
     }
 
     #[test]

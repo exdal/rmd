@@ -1,9 +1,12 @@
 use ash::vk;
-use gir::{Access, BlendPreset, BufferUsage, ImageInfo, ImageUsage, PrimitiveTopology};
+use gir::{
+    Access, BlendPreset, BufferUsage, ClearValue, CompareOp, DepthState, ImageInfo, ImageUsage, PrimitiveTopology,
+};
 
 use super::{
-    common::{SPRITE_LIST_SCENE, owner_words},
+    common::{SPRITE_LIST_OVERLAY_LIGHT, SPRITE_LIST_SCENE, owner_words},
     cull::CulledSprites,
+    lights::LightingPush,
     pipelines::Pipelines,
 };
 use crate::{
@@ -16,9 +19,9 @@ use crate::{
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct CameraPush {
-    center: [f32; 2],
-    viewport: [f32; 2],
-    zoom: f32,
+    pub(super) center: [f32; 2],
+    pub(super) viewport: [f32; 2],
+    pub(super) zoom: f32,
     base: u32,
     focused_area_owner: [u32; 2],
     placement_flash_owner: [u32; 2],
@@ -64,6 +67,24 @@ impl BlurPush {
     }
 }
 
+const LEVEL_DEPTH_WRITE: DepthState = DepthState {
+    is_test_enabled: true,
+    is_write_enabled: true,
+    compare_op: CompareOp::ALWAYS,
+};
+
+// a light only lands where its own level is the one drawn
+const LEVEL_DEPTH_EQUAL: DepthState = DepthState {
+    is_test_enabled: true,
+    is_write_enabled: false,
+    compare_op: CompareOp::EQUAL,
+};
+
+pub(super) struct Lights {
+    pub(super) tiles: gir::ValueId,
+    pub(super) push: LightingPush,
+}
+
 pub(super) struct Scene<'a> {
     pub(super) name: &'a str,
     pub(super) extent: gir::Extent3D,
@@ -74,6 +95,7 @@ pub(super) struct Scene<'a> {
     pub(super) show_area_outlines: bool,
     pub(super) blur_underlays: bool,
     pub(super) blur_sampler: vk::Sampler,
+    pub(super) lights: Option<Lights>,
 }
 
 pub(super) fn record(
@@ -102,6 +124,20 @@ pub(super) fn record(
     });
     module.clear(emissive, &BLACK);
 
+    // only lighting reads the level back
+    let level_depth = scene.lights.as_ref().map(|_| {
+        let depth = module.transient_image(&ImageInfo {
+            extent: scene.extent,
+            format: gir::Format::D16_UNORM,
+            usage: ImageUsage::DEPTH_STENCIL_ATTACHMENT | ImageUsage::SAMPLED,
+            name: Some(&format!("{name} level depth")),
+            ..Default::default()
+        });
+        module.clear(depth, &ClearValue::depth_stencil(0.0, 0));
+
+        depth
+    });
+
     if scene.blur_underlays {
         let underlay = module.transient_image(&ImageInfo {
             extent: scene.extent,
@@ -116,7 +152,7 @@ pub(super) fn record(
             pipelines,
             scene,
             visible,
-            (underlay, emissive),
+            (underlay, emissive, level_depth),
             false,
             &format!("{name} underlays"),
         );
@@ -136,7 +172,7 @@ pub(super) fn record(
         pipelines,
         scene,
         visible,
-        (color, emissive),
+        (color, emissive, level_depth),
         true,
         &format!("{name} sprites"),
     );
@@ -149,12 +185,73 @@ pub(super) fn record(
         ..Default::default()
     });
     module.clear(resolved, &BLACK);
+
+    let Some((lights, level_depth)) = scene.lights.as_ref().zip(level_depth) else {
+        module
+            .begin_rendering(&[(resolved, Access::COLOR_RW)])
+            .with_name(&format!("{name} scene resolve"))
+            .bind_graphics_pipeline(pipelines.resolve)
+            .broadcast_color_blend_preset(BlendPreset::OFF)
+            .bind_image(0, 0, color)
+            .draw(3, 1);
+
+        return Ok(resolved);
+    };
+
+    let overlay_lightmap = module.transient_image(&ImageInfo {
+        extent: scene.extent,
+        format: gir::Format::RGBA16_FLOAT,
+        usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::SAMPLED,
+        name: Some(&format!("{name} overlay lightmap")),
+        ..Default::default()
+    });
+    module.clear(overlay_lightmap, &BLACK);
+
+    let underlays = scene.culled.segment(SPRITE_LIST_OVERLAY_LIGHT, false);
+    let active = scene.culled.segment(SPRITE_LIST_OVERLAY_LIGHT, true);
+    module
+        .begin_rendering(&[
+            (overlay_lightmap, Access::COLOR_RW),
+            (level_depth, Access::DEPTH_STENCIL_RW),
+            (visible, Access::VERTEX_READ),
+        ])
+        .with_name(&format!("{name} overlay lights"))
+        .bind_graphics_pipeline(pipelines.overlay_light)
+        .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
+        .broadcast_color_blend_preset(BlendPreset::ADDITIVE)
+        .set_depth(&LEVEL_DEPTH_EQUAL)
+        .bind_buffer(0, 1, scene.sprites)
+        .bind_buffer(0, 2, visible)
+        .specialize(spec::SHOW_AREAS, scene.show_areas)
+        .specialize(spec::SHOW_AREA_OUTLINES, scene.show_area_outlines)
+        .push_constants(
+            0,
+            &CameraPush {
+                base: underlays.offset,
+                ..scene.camera
+            },
+        )
+        .draw(4, underlays.count)
+        .push_constants(
+            0,
+            &CameraPush {
+                base: active.offset,
+                ..scene.camera
+            },
+        )
+        .draw(4, active.count);
+
     module
         .begin_rendering(&[(resolved, Access::COLOR_RW)])
-        .with_name(&format!("{name} scene resolve"))
-        .bind_graphics_pipeline(pipelines.resolve)
+        .with_name(&format!("{name} static lighting"))
+        .bind_graphics_pipeline(pipelines.lighting)
         .broadcast_color_blend_preset(BlendPreset::OFF)
         .bind_image(0, 0, color)
+        .bind_buffer(0, 1, lights.tiles)
+        .bind_image(0, 2, emissive)
+        .bind_image(0, 3, overlay_lightmap)
+        .bind_image(0, 4, level_depth)
+        .push_constants(0, &lights.push)
         .draw(3, 1);
 
     Ok(resolved)
@@ -162,21 +259,29 @@ pub(super) fn record(
 
 fn draw_map(
     module: &mut gir::Module<'_>, pipelines: &Pipelines, scene: &Scene<'_>, visible: gir::ValueId,
-    (color, emissive): (gir::ValueId, gir::ValueId), is_active: bool, name: &str,
+    (color, emissive, level_depth): (gir::ValueId, gir::ValueId, Option<gir::ValueId>), is_active: bool, name: &str,
 ) {
     let segment = scene.culled.segment(SPRITE_LIST_SCENE, is_active);
 
-    module
-        .begin_rendering(&[
-            (color, Access::COLOR_RW),
-            (emissive, Access::COLOR_RW),
-            (visible, Access::VERTEX_READ),
-        ])
-        .with_name(name)
+    let mut attachments = vec![
+        (color, Access::COLOR_RW),
+        (emissive, Access::COLOR_RW),
+        (visible, Access::VERTEX_READ),
+    ];
+    if let Some(level_depth) = level_depth {
+        attachments.push((level_depth, Access::DEPTH_STENCIL_RW));
+    }
+
+    let mut pass = module.begin_rendering(&attachments);
+    pass.with_name(name)
         .bind_graphics_pipeline(pipelines.scene)
         .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
-        .broadcast_color_blend_preset(BlendPreset::PREMULTIPLIED_ALPHA_BLEND)
-        .bind_buffer(0, 1, scene.sprites)
+        .broadcast_color_blend_preset(BlendPreset::PREMULTIPLIED_ALPHA_BLEND);
+    if level_depth.is_some() {
+        pass.set_depth(&LEVEL_DEPTH_WRITE);
+    }
+
+    pass.bind_buffer(0, 1, scene.sprites)
         .bind_buffer(0, 2, visible)
         .specialize(spec::SHOW_AREAS, scene.show_areas)
         .specialize(spec::SHOW_AREA_OUTLINES, scene.show_area_outlines)
@@ -196,7 +301,8 @@ mod tests {
 
     use super::*;
     use crate::shaders::{
-        BLUR_FRAG, BLUR_VERT, SPRITE_SCENE_FRAG, SPRITE_SCENE_FRAG_SPEC_IDS, SPRITE_VERT, SPRITE_VERT_SPEC_IDS,
+        BLUR_FRAG, BLUR_VERT, SPRITE_OVERLAY_LIGHT_FRAG, SPRITE_OVERLAY_LIGHT_FRAG_SPEC_IDS, SPRITE_SCENE_FRAG,
+        SPRITE_SCENE_FRAG_SPEC_IDS, SPRITE_VERT, SPRITE_VERT_SPEC_IDS,
     };
 
     #[test]
@@ -246,16 +352,18 @@ mod tests {
     }
 
     #[test]
-    fn the_scene_shader_reads_the_sprites_and_the_bindless_textures() {
-        let mut slots = SPRITE_SCENE_FRAG
-            .reflection
-            .bindings
-            .iter()
-            .map(|binding| (binding.set, binding.binding))
-            .collect::<Vec<_>>();
-        slots.sort_unstable();
+    fn the_sprite_fragment_shaders_read_the_sprites_and_the_bindless_textures() {
+        for shader in [SPRITE_SCENE_FRAG, SPRITE_OVERLAY_LIGHT_FRAG] {
+            let mut slots = shader
+                .reflection
+                .bindings
+                .iter()
+                .map(|binding| (binding.set, binding.binding))
+                .collect::<Vec<_>>();
+            slots.sort_unstable();
 
-        assert_eq!(slots, [(0, 1), (1, 0)]);
+            assert_eq!(slots, [(0, 1), (1, 0)]);
+        }
     }
 
     #[test]
@@ -263,5 +371,6 @@ mod tests {
         assert!(SPRITE_VERT_SPEC_IDS.contains(&spec::SHOW_AREAS));
         assert!(SPRITE_VERT_SPEC_IDS.contains(&spec::SHOW_AREA_OUTLINES));
         assert!(SPRITE_SCENE_FRAG_SPEC_IDS.contains(&spec::SHOW_AREAS));
+        assert!(SPRITE_OVERLAY_LIGHT_FRAG_SPEC_IDS.contains(&spec::SHOW_AREAS));
     }
 }
