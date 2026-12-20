@@ -11,7 +11,7 @@ base.workspace = true
 dmi.workspace = true
 prefab.workspace = true
 
-vir = { git = "https://github.com/exdal/vir.git", package = "vir" }
+gir = { git = "https://github.com/exdal/gir.git" }
 ash = "0.38.0"
 raw-window-handle.workspace = true
 dear-imgui-rs.workspace = true

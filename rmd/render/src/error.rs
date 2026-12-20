@@ -12,6 +12,7 @@ pub enum GpuError {
     },
     MissingInstanceExtension(String),
     Vulkan(vk::Result),
+    Gir(gir::Error),
     NoSuitableDevice(Vec<RejectedDevice>),
     NoGraphicsQueue,
     UnsupportedWindow,
@@ -78,6 +79,7 @@ impl std::fmt::Display for GpuError {
                 "the Vulkan runtime lacks the {name} instance extension: {USUALLY_THE_SOLUTION}"
             ),
             Self::Vulkan(e) => write!(f, "vulkan error: {e}"),
+            Self::Gir(e) => write!(f, "gir error: {e}"),
             Self::NoSuitableDevice(rejected) => {
                 if rejected.is_empty() {
                     return write!(f, "no Vulkan devices were found");
@@ -213,6 +215,15 @@ impl From<vk::Result> for GpuError {
         match result {
             vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR => Self::OutOfDate,
             other => Self::Vulkan(other),
+        }
+    }
+}
+
+impl From<gir::Error> for GpuError {
+    fn from(error: gir::Error) -> Self {
+        match error {
+            gir::Error::OutOfDate => Self::OutOfDate,
+            other => Self::Gir(other),
         }
     }
 }

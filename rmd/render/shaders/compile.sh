@@ -16,10 +16,6 @@ compile sprite.slang fs_scene sprite_scene.frag.spv
 compile sprite.slang fs_visibility sprite_visibility.frag.spv
 compile sprite.slang fs_overlay_light sprite_overlay_light.frag.spv
 
-compile sprite_cull.slang cs_classify sprite_cull_classify.comp.spv
-compile sprite_cull.slang cs_scan sprite_cull_scan.comp.spv
-compile sprite_cull.slang cs_compact sprite_cull_compact.comp.spv
-
 compile blur.slang vs_main blur.vert.spv
 compile blur.slang fs_main blur.frag.spv
 

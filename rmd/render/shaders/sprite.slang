@@ -39,15 +39,7 @@ func vs_main(
     uniform u32x2 placement_flash_owner,
     uniform f32 placement_flash_strength
 ) -> VSOutput {
-    let slot = instance_id + base;
-    var sprite_index = slot;
-    if (SPRITE_INDIRECT) {
-        u32 capacity;
-        u32 stride;
-        visible_sprite_indices.GetDimensions(capacity, stride);
-        sprite_index = visible_sprite_indices[SPRITE_LIST * (capacity / SPRITE_LIST_COUNT) + slot];
-    }
-
+    let sprite_index = visible_sprite_indices[instance_id + base];
     let sprite = sprites[sprite_index];
     let corner = CORNERS[vertex_id & 3];
     let position_size = sprite.position_size();
