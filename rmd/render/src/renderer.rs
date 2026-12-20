@@ -8,7 +8,7 @@ use crate::{
     CapturedImage, Device, Frame, GpuError, PickRequest, PickResult, SecondaryViewport,
     device::{Swapchain, check_record_errors},
     imgui::{self, DrawList, ImGuiPass},
-    map,
+    map::MapPass,
     sheets::SheetCache,
     texture::TextureCatalog,
     viewport::Viewports,
@@ -23,6 +23,7 @@ pub struct Renderer {
     is_stale: bool,
     sheets: SheetCache,
     imgui: ImGuiPass,
+    map: MapPass,
     viewports: Viewports,
     // last, everything above runs on it
     device: Device,
@@ -43,7 +44,12 @@ impl Renderer {
         let swapchain = device.create_swapchain(device.surface(), size, None)?;
         let mut sheets =
             SheetCache::new(&mut device, texture_capacity).inspect_err(|_| device.destroy_swapchain(swapchain))?;
-        let imgui = ImGuiPass::new(&device).inspect_err(|_| {
+        let mut imgui = ImGuiPass::new(&device).inspect_err(|_| {
+            sheets.destroy(&device);
+            device.destroy_swapchain(swapchain);
+        })?;
+        let map = MapPass::new(&device).inspect_err(|_| {
+            imgui.destroy(&device);
             sheets.destroy(&device);
             device.destroy_swapchain(swapchain);
         })?;
@@ -55,6 +61,7 @@ impl Renderer {
             is_stale: false,
             sheets,
             imgui,
+            map,
             viewports: Viewports::new(),
             device,
         })
@@ -98,6 +105,7 @@ impl Renderer {
         }
 
         self.viewports.sync(&self.device, &viewports)?;
+        self.map.sync(&mut self.device, frame)?;
 
         let list = self.imgui.prepare(ui, self.swapchain.extent(), &self.sheets)?;
         let mut others = Vec::new();
@@ -167,7 +175,7 @@ impl Renderer {
 
     fn record_frame(&mut self, frame: &Frame<'_>, list: &DrawList, others: &[DrawList]) -> gir::Result<gir::Submitted> {
         let mut module = self.frames.begin()?;
-        let map_views = map::record(&mut module, frame);
+        let map_views = self.map.record(&mut module, frame);
         let target = self.swapchain.acquire(&mut module);
         module.clear(target, &BLACK);
         self.imgui.record(&mut module, target, list, &map_views)?;
@@ -208,6 +216,7 @@ impl Renderer {
 impl Drop for Renderer {
     fn drop(&mut self) {
         let _ = self.device.wait_idle();
+        self.map.destroy(&self.device);
         self.imgui.destroy(&self.device);
         self.viewports.release(&self.device);
         self.sheets.destroy(&self.device);

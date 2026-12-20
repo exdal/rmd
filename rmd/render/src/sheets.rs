@@ -4,11 +4,10 @@ use gir::Access;
 use crate::{
     device::{BindlessTable, Device, Texture, TextureUpload},
     error::GpuError,
+    map::SPRITE_TEXTURE_CAPACITY,
     texture::{TextureCatalog, TextureData},
 };
 
-// a sprite carries its sheet index in 21 bits
-const SHEET_LIMIT: u32 = 1 << 21;
 const SHEET_RESERVE: usize = 8192;
 const FALLBACK_EXTENT: vk::Extent2D = vk::Extent2D { width: 1, height: 1 };
 
@@ -26,7 +25,7 @@ struct Sheet {
 
 impl SheetCache {
     pub(crate) fn new(device: &mut Device, requested: usize) -> Result<Self, GpuError> {
-        let limit = device.limits.max_bindless_textures.min(SHEET_LIMIT);
+        let limit = device.limits.max_bindless_textures.min(SPRITE_TEXTURE_CAPACITY);
         let reserve = SHEET_RESERVE.min(limit as usize);
         let capacity = descriptor_capacity(requested.max(reserve), limit)?;
 

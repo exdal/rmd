@@ -1,5 +1,6 @@
 mod adapter;
 mod bindless;
+mod buffer;
 mod instance;
 mod logical;
 mod pipeline;
@@ -164,13 +165,45 @@ impl Device {
         table.write(&self.vulkan.logical, infos);
     }
 
+    pub(crate) fn create_buffer(
+        &self, size: u64, usage: gir::BufferUsage, name: &str,
+    ) -> Result<gir::Buffer, GpuError> {
+        let buffer = gir::Allocator::persistent(&self.gir.driver).allocate_buffer(&gir::BufferInfo {
+            size,
+            usage,
+            location: gir::MemoryLocation::GPU_ONLY,
+            name: Some(name),
+            ..Default::default()
+        })?;
+
+        Ok(buffer)
+    }
+
+    pub(crate) fn destroy_buffer(&self, buffer: gir::Buffer) {
+        gir::Allocator::persistent(&self.gir.driver).free_buffer(buffer);
+    }
+
     pub(crate) fn upload_textures(&mut self, uploads: &[TextureUpload<'_>]) -> Result<(), GpuError> {
+        self.submit_once("texture upload", |module| texture::record_uploads(module, uploads))
+    }
+
+    pub(crate) fn upload_buffer(&mut self, buffer: gir::Buffer, writes: &[(u64, &[u8])]) -> Result<(), GpuError> {
+        if writes.iter().all(|(_, bytes)| bytes.is_empty()) {
+            return Ok(());
+        }
+
+        self.submit_once("buffer upload", |module| buffer::record_uploads(module, buffer, writes))
+    }
+
+    fn submit_once(
+        &mut self, what: &str, record: impl FnOnce(&mut gir::Module<'_>) -> Result<(), GpuError>,
+    ) -> Result<(), GpuError> {
         let once = &mut self.gir.once;
         let errors = once.stats().record_errors;
         let mut module = once.begin()?;
-        let recorded = texture::record_uploads(&mut module, uploads);
+        let recorded = record(&mut module);
         let submitted = recorded.and_then(|()| Ok(module.submit()?));
-        check_record_errors(once, errors, "texture upload");
+        check_record_errors(once, errors, what);
 
         let point = submitted?.sync_point;
         match self.pending.iter_mut().find(|held| held.queue == point.queue) {
@@ -195,6 +228,13 @@ impl Device {
 
     pub(crate) fn wait_idle(&self) -> Result<(), GpuError> {
         self.gir.context.wait_idle()?;
+
+        Ok(())
+    }
+
+    pub(crate) fn wait_submitted(&self) -> Result<(), GpuError> {
+        let point = self.gir.driver.last_sync_point(gir::Domain::GRAPHICS);
+        self.gir.driver.wait(point, gir::WAIT_FOREVER)?;
 
         Ok(())
     }
