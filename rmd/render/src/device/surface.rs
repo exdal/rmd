@@ -72,6 +72,10 @@ impl Surface {
         })
     }
 
+    pub(super) fn raw(&self) -> vk::SurfaceKHR {
+        self.raw
+    }
+
     pub(super) fn extension(window: RawWindowHandle) -> Result<&'static CStr, GpuError> {
         match window {
             RawWindowHandle::Win32(_) => Ok(khr::win32_surface::NAME),

@@ -2,9 +2,11 @@ mod adapter;
 mod instance;
 mod logical;
 mod surface;
+mod swapchain;
 
 use std::{mem::ManuallyDrop, rc::Rc};
 
+use ash::vk;
 use gir::vulkan::{Queue, VulkanContext, VulkanContextInfo, VulkanFeature};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
@@ -13,8 +15,8 @@ use self::{
     adapter::{Adapter, Limits},
     instance::Instance,
     logical::LogicalDevice,
-    surface::Surface,
 };
+pub(crate) use self::{surface::Surface, swapchain::Swapchain};
 use crate::error::GpuError;
 
 pub(crate) const FRAMES_IN_FLIGHT: u32 = 2;
@@ -34,6 +36,7 @@ struct Gir {
 
 // fields in drop order
 struct Vulkan {
+    physical: vk::PhysicalDevice,
     surface: Surface,
     logical: LogicalDevice,
     instance: Rc<Instance>,
@@ -52,11 +55,42 @@ impl Device {
             limits: adapter.limits,
             gir: ManuallyDrop::new(gir),
             vulkan: ManuallyDrop::new(Vulkan {
+                physical: adapter.handle,
                 surface,
                 logical,
                 instance,
             }),
         })
+    }
+
+    pub(crate) fn surface(&self) -> &Surface {
+        &self.vulkan.surface
+    }
+
+    pub(crate) fn create_swapchain(
+        &self, surface: &Surface, size: [u32; 2], old: Option<&Swapchain>,
+    ) -> Result<Swapchain, GpuError> {
+        let vulkan = &*self.vulkan;
+
+        Swapchain::new(
+            &vulkan.instance,
+            vulkan.physical,
+            &vulkan.logical,
+            &self.gir.context,
+            surface,
+            size,
+            old,
+        )
+    }
+
+    pub(crate) fn driver(&self) -> &gir::Driver {
+        &self.gir.driver
+    }
+
+    pub(crate) fn wait_idle(&self) -> Result<(), GpuError> {
+        self.gir.context.wait_idle()?;
+
+        Ok(())
     }
 }
 

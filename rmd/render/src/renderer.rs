@@ -4,13 +4,22 @@ use dear_imgui_rs::{
 };
 
 use crate::{
-    CapturedImage, Device, Frame, GpuError, PickRequest, PickResult, SecondaryViewport, texture::TextureCatalog,
+    CapturedImage, Device, Frame, GpuError, PickRequest, PickResult, SecondaryViewport, device::Swapchain,
+    texture::TextureCatalog,
 };
 
 const MAP_VIEW_TEXTURE_TAG: u64 = 1 << 62;
 const SPRITE_TEXTURE_TAG: u64 = 1 << 63;
+const BLACK: gir::ClearValue = gir::ClearValue::color_f32([0.0, 0.0, 0.0, 1.0]);
 
-pub struct Renderer {}
+pub struct Renderer {
+    frames: gir::Context,
+    swapchain: Swapchain,
+    size: [u32; 2],
+    is_stale: bool,
+    // last, everything above runs on it
+    device: Device,
+}
 
 impl Renderer {
     pub const fn map_view_texture(index: usize) -> TextureId {
@@ -21,12 +30,27 @@ impl Renderer {
         TextureId::new(SPRITE_TEXTURE_TAG | index as u64)
     }
 
-    pub fn new(_device: Device, _width: u32, _height: u32, _texture_capacity: usize) -> Result<Self, GpuError> {
-        todo!()
+    pub fn new(device: Device, width: u32, height: u32, _texture_capacity: usize) -> Result<Self, GpuError> {
+        let size = [width.max(1), height.max(1)];
+        let frames = gir::Context::new(device.driver())?;
+        let swapchain = device.create_swapchain(device.surface(), size, None)?;
+
+        Ok(Self {
+            frames,
+            swapchain,
+            size,
+            is_stale: false,
+            device,
+        })
     }
 
-    pub fn resize(&mut self, _width: u32, _height: u32) {
-        todo!()
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+
+        self.size = [width, height];
+        self.is_stale = true;
     }
 
     pub fn texture_capacity(&self) -> usize {
@@ -43,7 +67,25 @@ impl Renderer {
         &mut self, _frame: &Frame<'_>, _pending: PendingFrame<'_>,
         _platform_windows: impl FnMut(&mut ReconciledFrame<'_>) -> Vec<SecondaryViewport>,
     ) -> Result<Option<(usize, PickRequest, PickResult)>, GpuError> {
-        todo!()
+        if self.is_stale {
+            self.recreate_swapchain()?;
+        }
+
+        let errors = self.frames.stats().record_errors;
+        let mut module = self.frames.begin()?;
+        let target = self.swapchain.acquire(&mut module);
+        module.clear(target, &BLACK);
+        module.present(target);
+        let submitted = module.submit();
+        check_record_errors(&self.frames, errors);
+
+        match submitted {
+            Ok(submitted) => self.is_stale |= submitted.suboptimal,
+            Err(gir::Error::OutOfDate) => self.is_stale = true,
+            Err(error) => return Err(error.into()),
+        }
+
+        Ok(None)
     }
 
     /// `origin` is the bottom-left corner of the captured region, in map pixels
@@ -59,5 +101,29 @@ impl Renderer {
 
     pub fn reset_imgui_textures(&mut self) -> Result<(), GpuError> {
         todo!()
+    }
+
+    fn recreate_swapchain(&mut self) -> Result<(), GpuError> {
+        self.device.wait_idle()?;
+        self.swapchain = self
+            .device
+            .create_swapchain(self.device.surface(), self.size, Some(&self.swapchain))?;
+        self.is_stale = false;
+
+        Ok(())
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        let _ = self.device.wait_idle();
+    }
+}
+
+fn check_record_errors(context: &gir::Context, before: u64) {
+    let errors = context.stats().record_errors.saturating_sub(before);
+    if errors > 0 {
+        log::error!("gir: frame had {errors} recording errors");
+        debug_assert!(errors == 0, "gir: frame had {errors} recording errors");
     }
 }

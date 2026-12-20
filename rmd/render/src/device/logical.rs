@@ -8,7 +8,10 @@ use super::{
 };
 use crate::error::GpuError;
 
-pub(super) struct LogicalDevice(ash::Device);
+pub(super) struct LogicalDevice {
+    device: ash::Device,
+    swapchain: khr::swapchain::Device,
+}
 
 impl LogicalDevice {
     pub(super) fn new(instance: &Instance, adapter: &Adapter) -> Result<Self, GpuError> {
@@ -56,7 +59,13 @@ impl LogicalDevice {
 
         let device = unsafe { instance.create_device(adapter.handle, &create_info, None) }?;
 
-        Ok(Self(device))
+        let swapchain = khr::swapchain::Device::new(instance, &device);
+
+        Ok(Self { device, swapchain })
+    }
+
+    pub(super) fn swapchain_loader(&self) -> &khr::swapchain::Device {
+        &self.swapchain
     }
 }
 
@@ -64,12 +73,12 @@ impl Deref for LogicalDevice {
     type Target = ash::Device;
 
     fn deref(&self) -> &ash::Device {
-        &self.0
+        &self.device
     }
 }
 
 impl Drop for LogicalDevice {
     fn drop(&mut self) {
-        unsafe { self.0.destroy_device(None) };
+        unsafe { self.device.destroy_device(None) };
     }
 }
