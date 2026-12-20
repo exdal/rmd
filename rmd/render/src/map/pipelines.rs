@@ -16,6 +16,7 @@ pub(super) struct Pipelines {
     pub(super) interaction: gir::PipelineId,
     pub(super) guide: gir::PipelineId,
     pub(super) pick: gir::PipelineId,
+    pub(super) capture: gir::PipelineId,
 }
 
 impl Pipelines {
@@ -134,6 +135,21 @@ impl Pipelines {
                 device.destroy_pipeline(interaction);
                 device.destroy_pipeline(guide);
             })?;
+        let capture = device
+            .create_pipeline("capture", &[shaders::CAPTURE_COMP], None)
+            .inspect_err(|_| {
+                device.destroy_pipeline(scene);
+                device.destroy_pipeline(overlay_light);
+                device.destroy_pipeline(lighting);
+                device.destroy_pipeline(resolve);
+                device.destroy_pipeline(blur);
+                device.destroy_pipeline(sprite);
+                device.destroy_pipeline(area_color);
+                device.destroy_pipeline(visibility);
+                device.destroy_pipeline(interaction);
+                device.destroy_pipeline(guide);
+                device.destroy_pipeline(pick);
+            })?;
 
         Ok(Self {
             scene,
@@ -147,6 +163,7 @@ impl Pipelines {
             interaction,
             guide,
             pick,
+            capture,
         })
     }
 
@@ -162,6 +179,7 @@ impl Pipelines {
         device.destroy_pipeline(self.interaction);
         device.destroy_pipeline(self.guide);
         device.destroy_pipeline(self.pick);
+        device.destroy_pipeline(self.capture);
     }
 }
 

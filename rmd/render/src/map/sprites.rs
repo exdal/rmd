@@ -143,6 +143,10 @@ impl SpriteStore {
         self.views.get(view).map(|view| view.base)
     }
 
+    pub(super) fn is_uploaded(&self, view: usize, revision: u64) -> bool {
+        self.views.get(view).is_some_and(|view| view.revision == revision)
+    }
+
     // where the view's sprites start in the buffer and which of them its level shows
     pub(super) fn visible(&self, view: usize, active_z: u32, underlay_depth: u32) -> Option<(u32, VisibleRange)> {
         let view = self.views.get(view)?;

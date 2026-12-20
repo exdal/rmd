@@ -229,6 +229,10 @@ impl Device {
         &self.gir.driver
     }
 
+    pub(crate) fn create_context(&self) -> Result<gir::Context, GpuError> {
+        Ok(gir::Context::new(&self.gir.driver)?)
+    }
+
     pub(crate) fn wait_idle(&self) -> Result<(), GpuError> {
         self.gir.context.wait_idle()?;
 

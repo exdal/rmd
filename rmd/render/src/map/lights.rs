@@ -162,6 +162,12 @@ impl LightStore {
         view.revision.map(|_| view.base)
     }
 
+    pub(super) fn is_uploaded(&self, view: usize, lighting: &LightingFrame<'_>) -> bool {
+        self.views
+            .get(view)
+            .is_some_and(|view| view.revision == Some(lighting.revision) && view.size == lighting.size)
+    }
+
     fn update(&mut self, device: &mut Device, frame: &Frame<'_>) -> Result<bool, GpuError> {
         let mut plans = Vec::new();
         for (index, (uploaded, view)) in self.views.iter().zip(frame.map_views).enumerate() {

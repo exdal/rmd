@@ -1,4 +1,5 @@
 mod areas;
+mod capture;
 mod common;
 mod cull;
 mod guides;

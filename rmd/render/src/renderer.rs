@@ -168,9 +168,12 @@ impl Renderer {
 
     /// `origin` is the bottom-left corner of the captured region, in map pixels
     pub fn capture(
-        &mut self, _frame: &Frame<'_>, _view: usize, _origin: [u32; 2], _size: [u32; 2],
+        &mut self, frame: &Frame<'_>, view: usize, origin: [u32; 2], size: [u32; 2],
     ) -> Result<CapturedImage, GpuError> {
-        todo!()
+        let mut after = self.device.pending_uploads().to_vec();
+        after.extend(self.frames.last_sync_point());
+
+        self.map.capture(&self.device, &after, frame, view, origin, size)
     }
 
     pub fn release_viewports(&mut self) -> Result<(), GpuError> {
