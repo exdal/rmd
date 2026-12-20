@@ -1,32 +1,27 @@
-use std::rc::Rc;
-
 use ash::{khr, vk};
 use gir::vulkan::{SwapchainInfo, VulkanContext};
 
-use super::{instance::Instance, logical::LogicalDevice, surface::Surface};
+use super::{instance::Instance, logical::LogicalDevice};
 use crate::error::GpuError;
 
-const USAGE: gir::ImageUsage = gir::ImageUsage::COLOR_ATTACHMENT.union(gir::ImageUsage::TRANSFER_DST);
-
+#[derive(Clone, Copy)]
 pub(crate) struct Swapchain {
     handle: vk::SwapchainKHR,
     image: gir::Swapchain,
     format: gir::Format,
     extent: vk::Extent2D,
-    loader: khr::swapchain::Device,
-    context: Rc<VulkanContext>,
 }
 
 impl Swapchain {
     pub(super) fn new(
-        instance: &Instance, physical: vk::PhysicalDevice, logical: &LogicalDevice, context: &Rc<VulkanContext>,
-        surface: &Surface, size: [u32; 2], old: Option<&Swapchain>,
+        instance: &Instance, physical: vk::PhysicalDevice, logical: &LogicalDevice, context: &VulkanContext,
+        surface: vk::SurfaceKHR, size: [u32; 2], old: Option<&Swapchain>,
     ) -> Result<Self, GpuError> {
-        let loader = logical.swapchain_loader().clone();
+        let loader = logical.swapchain_loader();
         let old = old.map_or(vk::SwapchainKHR::null(), |old| old.handle);
-        let (handle, vk_format, extent) = create_handle(instance, physical, &loader, surface.raw(), size, old)?;
+        let (handle, vk_format, extent) = create_handle(instance, physical, loader, surface, size, old)?;
 
-        let image = context
+        let (image, format) = context
             .vk_format_to_gir(vk_format)
             .ok_or(GpuError::Vulkan(vk::Result::ERROR_FORMAT_NOT_SUPPORTED))
             .and_then(|format| {
@@ -35,39 +30,32 @@ impl Swapchain {
                     format,
                     extent: extent.into(),
                     layer_count: 1,
-                    usage: USAGE,
+                    usage: gir::ImageUsage::COLOR_ATTACHMENT | gir::ImageUsage::TRANSFER_DST,
                 };
 
                 Ok((context.import_swapchain(&info)?, format))
-            });
-        let (image, format) = match image {
-            Ok(image) => image,
-            Err(error) => {
-                unsafe { loader.destroy_swapchain(handle, None) };
-
-                return Err(error);
-            },
-        };
+            })
+            .inspect_err(|_| unsafe { loader.destroy_swapchain(handle, None) })?;
 
         Ok(Self {
             handle,
             image,
             format,
             extent,
-            loader,
-            context: Rc::clone(context),
         })
+    }
+
+    pub(super) fn destroy(self, logical: &LogicalDevice, context: &VulkanContext) {
+        context.release_swapchain(self.image);
+        unsafe { logical.swapchain_loader().destroy_swapchain(self.handle, None) };
+    }
+
+    pub(crate) fn extent(&self) -> vk::Extent2D {
+        self.extent
     }
 
     pub(crate) fn acquire(&self, module: &mut gir::Module<'_>) -> gir::ValueId {
         module.acquire_next_image(&self.image, self.format, gir::Samples::TYPE_1, &self.extent.into())
-    }
-}
-
-impl Drop for Swapchain {
-    fn drop(&mut self) {
-        self.context.release_swapchain(self.image);
-        unsafe { self.loader.destroy_swapchain(self.handle, None) };
     }
 }
 

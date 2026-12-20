@@ -1,54 +1,32 @@
-use std::rc::Rc;
-
 use ash::vk;
 use gir::{Access, BufferImageCopy, Domain, Extent3D, Offset3D, vulkan::VulkanContext};
 
 use super::logical::LogicalDevice;
 use crate::error::GpuError;
 
-pub(crate) const SHEET_RESTING: Access = Access::FRAGMENT_SAMPLED.union(Access::COMPUTE_SAMPLED);
-
 // a sampled 2d image and the view the bindless table binds
+#[derive(Clone, Copy)]
 pub(crate) struct Texture {
-    image: gir::Image,
-    view: vk::ImageView,
-    driver: gir::Driver,
-    logical: Rc<LogicalDevice>,
-}
-
-pub(crate) struct Sampler {
-    raw: vk::Sampler,
-    logical: Rc<LogicalDevice>,
+    pub(crate) image: gir::Image,
+    pub(crate) view: vk::ImageView,
 }
 
 pub(crate) struct TextureUpload<'a> {
-    pub(crate) texture: &'a Texture,
+    pub(crate) image: gir::Image,
     pub(crate) pixels: &'a [u8],
-    pub(crate) width: u32,
-    pub(crate) height: u32,
+    pub(crate) offset: vk::Offset2D,
+    pub(crate) extent: vk::Extent2D,
+    // NONE for an image that holds nothing yet
+    pub(crate) current: Access,
+    pub(crate) resting: Access,
 }
 
 impl Texture {
     pub(super) fn new(
-        logical: &Rc<LogicalDevice>, context: &VulkanContext, driver: &gir::Driver, extent: vk::Extent2D,
+        logical: &LogicalDevice, context: &VulkanContext, driver: &gir::Driver, extent: vk::Extent2D,
         format: gir::Format, name: &str,
     ) -> Result<Self, GpuError> {
-        let image = gir::Allocator::persistent(driver).allocate_image(&gir::ImageInfo {
-            extent: Extent3D::new(extent.width, extent.height, 1),
-            format,
-            usage: gir::ImageUsage::SAMPLED | gir::ImageUsage::TRANSFER_DST,
-            location: gir::MemoryLocation::GPU_ONLY,
-            name: Some(name),
-            ..Default::default()
-        })?;
-        // owns the image already, so a failed view frees it
-        let mut texture = Self {
-            image,
-            view: vk::ImageView::null(),
-            driver: driver.clone(),
-            logical: Rc::clone(logical),
-        };
-
+        let image = allocate_image(driver, extent, format, name)?;
         let info = vk::ImageViewCreateInfo::default()
             .image(gir::vulkan::image_handle(&image))
             .view_type(vk::ImageViewType::TYPE_2D)
@@ -59,50 +37,45 @@ impl Texture {
                     .level_count(1)
                     .layer_count(1),
             );
-        texture.view = unsafe { logical.create_image_view(&info, None) }?;
+        let view = unsafe { logical.create_image_view(&info, None) }
+            .inspect_err(|_| gir::Allocator::persistent(driver).free_image(image))?;
 
-        Ok(texture)
+        Ok(Self { image, view })
     }
 
-    pub(crate) fn view(&self) -> vk::ImageView {
-        self.view
-    }
-}
-
-impl Drop for Texture {
-    fn drop(&mut self) {
-        unsafe { self.logical.destroy_image_view(self.view, None) };
-        gir::Allocator::persistent(&self.driver).free_image(self.image);
+    pub(super) fn destroy(self, logical: &LogicalDevice, driver: &gir::Driver) {
+        unsafe { logical.destroy_image_view(self.view, None) };
+        gir::Allocator::persistent(driver).free_image(self.image);
     }
 }
 
-impl Sampler {
-    pub(super) fn new(logical: &Rc<LogicalDevice>, filter: vk::Filter) -> Result<Self, GpuError> {
-        let info = vk::SamplerCreateInfo::default()
-            .mag_filter(filter)
-            .min_filter(filter)
-            .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
-            .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-            .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-            .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-            .max_lod(vk::LOD_CLAMP_NONE);
-        let raw = unsafe { logical.create_sampler(&info, None) }?;
+pub(super) fn create_sampler(logical: &LogicalDevice, filter: vk::Filter) -> Result<vk::Sampler, GpuError> {
+    let info = vk::SamplerCreateInfo::default()
+        .mag_filter(filter)
+        .min_filter(filter)
+        .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+        .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+        .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+        .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+        .max_lod(vk::LOD_CLAMP_NONE);
+    let sampler = unsafe { logical.create_sampler(&info, None) }?;
 
-        Ok(Self {
-            raw,
-            logical: Rc::clone(logical),
-        })
-    }
-
-    pub(crate) fn raw(&self) -> vk::Sampler {
-        self.raw
-    }
+    Ok(sampler)
 }
 
-impl Drop for Sampler {
-    fn drop(&mut self) {
-        unsafe { self.logical.destroy_sampler(self.raw, None) };
-    }
+pub(super) fn allocate_image(
+    driver: &gir::Driver, extent: vk::Extent2D, format: gir::Format, name: &str,
+) -> Result<gir::Image, GpuError> {
+    let image = gir::Allocator::persistent(driver).allocate_image(&gir::ImageInfo {
+        extent: Extent3D::new(extent.width, extent.height, 1),
+        format,
+        usage: gir::ImageUsage::SAMPLED | gir::ImageUsage::TRANSFER_DST,
+        location: gir::MemoryLocation::GPU_ONLY,
+        name: Some(name),
+        ..Default::default()
+    })?;
+
+    Ok(image)
 }
 
 pub(super) fn record_uploads(module: &mut gir::Module<'_>, uploads: &[TextureUpload<'_>]) -> Result<(), GpuError> {
@@ -115,33 +88,44 @@ pub(super) fn record_uploads(module: &mut gir::Module<'_>, uploads: &[TextureUpl
         size: total.max(1) as u64,
         usage: gir::BufferUsage::TRANSFER_SRC,
         location: gir::MemoryLocation::CPU_TO_GPU,
-        name: Some("sprite texture staging"),
+        name: Some("texture staging"),
         ..Default::default()
     })?;
     let mapped = buffer.mapped_ptr().ok_or(gir::Error::NotMapped)?;
     let bytes = unsafe { std::slice::from_raw_parts_mut(mapped.as_ptr(), total) };
     let source = module.import_buffer(&buffer, Access::HOST_WRITE);
 
+    let mut written: Vec<(gir::Image, gir::ValueId, Access)> = Vec::new();
     let mut offset = 0;
     for upload in uploads {
         bytes[offset..][..upload.pixels.len()].copy_from_slice(upload.pixels);
 
         let region = BufferImageCopy {
             buffer_offset: offset as u64,
-            image_offset: Offset3D::new(0, 0, 0),
-            image_extent: Extent3D::new(upload.width, upload.height, 1),
+            image_offset: Offset3D::new(upload.offset.x, upload.offset.y, 0),
+            image_extent: Extent3D::new(upload.extent.width, upload.extent.height, 1),
             mip_level: 0,
             base_layer: 0,
             layer_count: 1,
             aspect: gir::Aspect::COLOR,
             ..Default::default()
         };
-        // a new image holds nothing worth keeping
-        let destination = module.import_image(&upload.texture.image, Access::NONE);
+        let destination = match written.iter().find(|(image, ..)| *image == upload.image) {
+            Some(&(_, value, _)) => value,
+            None => {
+                let value = module.import_image(&upload.image, upload.current);
+                written.push((upload.image, value, upload.resting));
+
+                value
+            },
+        };
         module.copy_buffer_to_image_region(source, destination, &region);
-        module.export(destination, SHEET_RESTING, Domain::GRAPHICS);
 
         offset += upload.pixels.len();
+    }
+
+    for (_, value, resting) in written {
+        module.export(value, resting, Domain::GRAPHICS);
     }
 
     Ok(())

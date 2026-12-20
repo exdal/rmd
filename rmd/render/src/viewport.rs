@@ -13,11 +13,6 @@ pub struct SecondaryViewport {
 }
 
 impl SecondaryViewport {
-    /// # Safety
-    ///
-    /// `draw_data` must stay valid until the `Renderer::draw_imgui` call that receives this
-    /// viewport returns. `keepalive` must own the native window behind `window`, so the surface
-    /// built on it never outlives it.
     pub unsafe fn new(
         id: u32, window: RawWindowHandle, display: RawDisplayHandle, size: [u32; 2], draw_data: NonNull<DrawData>,
         keepalive: Arc<dyn Any>,

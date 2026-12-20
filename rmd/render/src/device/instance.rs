@@ -3,7 +3,7 @@ use std::{ffi::CStr, ops::Deref};
 use ash::{ext, khr, vk};
 use raw_window_handle::RawWindowHandle;
 
-use super::surface::Surface;
+use super::surface;
 use crate::error::GpuError;
 
 pub(super) const MINIMUM_API: u32 = vk::make_api_version(0, 1, 3, 0);
@@ -27,7 +27,7 @@ impl Instance {
             khr::surface::NAME,
             khr::get_surface_capabilities2::NAME,
             khr::get_physical_device_properties2::NAME,
-            Surface::extension(window)?,
+            surface::extension(window)?,
         ];
         let available = unsafe { entry.enumerate_instance_extension_properties(None) }?;
         for name in &extensions {

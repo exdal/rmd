@@ -2,6 +2,7 @@ mod adapter;
 mod bindless;
 mod instance;
 mod logical;
+mod pipeline;
 mod surface;
 mod swapchain;
 mod texture;
@@ -20,9 +21,9 @@ use self::{
 };
 pub(crate) use self::{
     bindless::BindlessTable,
-    surface::Surface,
+    pipeline::Stage,
     swapchain::Swapchain,
-    texture::{Sampler, Texture, TextureUpload},
+    texture::{Texture, TextureUpload},
 };
 use crate::error::GpuError;
 
@@ -31,6 +32,8 @@ pub(crate) const FRAMES_IN_FLIGHT: u32 = 2;
 pub struct Device {
     pub adapter: AdapterInfo,
     pub(crate) limits: Limits,
+    // uploads the next frame starts after
+    pending: Vec<gir::SyncPoint>,
     gir: ManuallyDrop<Gir>,
     vulkan: ManuallyDrop<Vulkan>,
 }
@@ -44,38 +47,40 @@ struct Gir {
 // fields in drop order
 struct Vulkan {
     physical: vk::PhysicalDevice,
-    surface: Surface,
-    logical: Rc<LogicalDevice>,
-    instance: Rc<Instance>,
+    surface: vk::SurfaceKHR,
+    logical: LogicalDevice,
+    instance: Instance,
 }
 
 impl Device {
     pub fn new(window: RawWindowHandle, display: RawDisplayHandle) -> Result<Self, GpuError> {
-        let instance = Rc::new(Instance::new(window)?);
+        let instance = Instance::new(window)?;
         let adapter = Adapter::select(&instance)?;
-        let logical = Rc::new(LogicalDevice::new(&instance, &adapter)?);
-        let surface = Surface::new(&instance, window, display)?;
-        let gir = Gir::new(&instance, &adapter, &logical)?;
+        let logical = LogicalDevice::new(&instance, &adapter)?;
+        let surface = surface::create(&instance, window, display)?;
+        let vulkan = Vulkan {
+            physical: adapter.handle,
+            surface,
+            logical,
+            instance,
+        };
+        let gir = Gir::new(&vulkan.instance, &adapter, &vulkan.logical)?;
 
         Ok(Self {
             adapter: adapter.info,
             limits: adapter.limits,
+            pending: Vec::new(),
             gir: ManuallyDrop::new(gir),
-            vulkan: ManuallyDrop::new(Vulkan {
-                physical: adapter.handle,
-                surface,
-                logical,
-                instance,
-            }),
+            vulkan: ManuallyDrop::new(vulkan),
         })
     }
 
-    pub(crate) fn surface(&self) -> &Surface {
-        &self.vulkan.surface
+    pub(crate) fn surface(&self) -> vk::SurfaceKHR {
+        self.vulkan.surface
     }
 
     pub(crate) fn create_swapchain(
-        &self, surface: &Surface, size: [u32; 2], old: Option<&Swapchain>,
+        &self, surface: vk::SurfaceKHR, size: [u32; 2], old: Option<&Swapchain>,
     ) -> Result<Swapchain, GpuError> {
         let vulkan = &*self.vulkan;
 
@@ -88,6 +93,20 @@ impl Device {
             size,
             old,
         )
+    }
+
+    pub(crate) fn destroy_swapchain(&self, swapchain: Swapchain) {
+        swapchain.destroy(&self.vulkan.logical, &self.gir.context);
+    }
+
+    pub(crate) fn create_image(
+        &self, extent: vk::Extent2D, format: gir::Format, name: &str,
+    ) -> Result<gir::Image, GpuError> {
+        texture::allocate_image(&self.gir.driver, extent, format, name)
+    }
+
+    pub(crate) fn free_image(&self, image: gir::Image) {
+        gir::Allocator::persistent(&self.gir.driver).free_image(image);
     }
 
     pub(crate) fn create_texture(
@@ -103,15 +122,39 @@ impl Device {
         )
     }
 
-    pub(crate) fn create_sampler(&self, filter: vk::Filter) -> Result<Sampler, GpuError> {
-        Sampler::new(&self.vulkan.logical, filter)
+    pub(crate) fn destroy_texture(&self, texture: Texture) {
+        texture.destroy(&self.vulkan.logical, &self.gir.driver);
+    }
+
+    pub(crate) fn create_sampler(&self, filter: vk::Filter) -> Result<vk::Sampler, GpuError> {
+        texture::create_sampler(&self.vulkan.logical, filter)
+    }
+
+    pub(crate) fn destroy_sampler(&self, sampler: vk::Sampler) {
+        unsafe { self.vulkan.logical.destroy_sampler(sampler, None) };
+    }
+
+    pub(crate) fn create_pipeline(&self, name: &str, stages: &[Stage]) -> Result<gir::PipelineId, GpuError> {
+        pipeline::create(&self.gir.driver, name, stages)
+    }
+
+    pub(crate) fn destroy_pipeline(&self, pipeline: gir::PipelineId) {
+        unsafe { self.gir.driver.destroy_pipeline(pipeline) };
     }
 
     pub(crate) fn create_bindless_table(&self, count: u32) -> Result<BindlessTable, GpuError> {
         BindlessTable::new(&self.vulkan.logical, count, self.limits.is_update_after_bind)
     }
 
-    pub(crate) fn upload_textures(&mut self, uploads: &[TextureUpload<'_>]) -> Result<gir::SyncPoint, GpuError> {
+    pub(crate) fn destroy_bindless_table(&self, table: BindlessTable) {
+        table.destroy(&self.vulkan.logical);
+    }
+
+    pub(crate) fn write_bindless_table(&self, table: &BindlessTable, infos: &[vk::DescriptorImageInfo]) {
+        table.write(&self.vulkan.logical, infos);
+    }
+
+    pub(crate) fn upload_textures(&mut self, uploads: &[TextureUpload<'_>]) -> Result<(), GpuError> {
         let once = &mut self.gir.once;
         let errors = once.stats().record_errors;
         let mut module = once.begin()?;
@@ -119,7 +162,21 @@ impl Device {
         let submitted = recorded.and_then(|()| Ok(module.submit()?));
         check_record_errors(once, errors, "texture upload");
 
-        Ok(submitted?.sync_point)
+        let point = submitted?.sync_point;
+        match self.pending.iter_mut().find(|held| held.queue == point.queue) {
+            Some(held) => held.value = held.value.max(point.value),
+            None => self.pending.push(point),
+        }
+
+        Ok(())
+    }
+
+    pub(crate) fn pending_uploads(&self) -> &[gir::SyncPoint] {
+        &self.pending
+    }
+
+    pub(crate) fn settle_uploads(&mut self) {
+        self.pending.clear();
     }
 
     pub(crate) fn driver(&self) -> &gir::Driver {
@@ -171,6 +228,12 @@ impl Gir {
         drop(self.driver);
 
         Rc::try_unwrap(self.context).is_ok()
+    }
+}
+
+impl Drop for Vulkan {
+    fn drop(&mut self) {
+        unsafe { self.instance.surfaces().destroy_surface(self.surface, None) };
     }
 }
 

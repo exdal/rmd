@@ -3347,6 +3347,7 @@ dependencies = [
  "prefab",
  "raw-window-handle",
  "raw-window-metal",
+ "serde_json",
 ]
 
 [[package]]

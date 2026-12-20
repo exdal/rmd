@@ -1,20 +1,18 @@
-use std::rc::Rc;
-
 use ash::vk;
 
 use super::logical::LogicalDevice;
 use crate::error::GpuError;
 
+#[derive(Clone, Copy)]
 pub(crate) struct BindlessTable {
     layout: vk::DescriptorSetLayout,
     pool: vk::DescriptorPool,
     set: vk::DescriptorSet,
     count: u32,
-    logical: Rc<LogicalDevice>,
 }
 
 impl BindlessTable {
-    pub(super) fn new(logical: &Rc<LogicalDevice>, count: u32, is_update_after_bind: bool) -> Result<Self, GpuError> {
+    pub(super) fn new(logical: &LogicalDevice, count: u32, is_update_after_bind: bool) -> Result<Self, GpuError> {
         let binding = vk::DescriptorSetLayoutBinding::default()
             .binding(0)
             .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
@@ -38,55 +36,58 @@ impl BindlessTable {
             .push_next(&mut binding_flags_info);
         let layout = unsafe { logical.create_descriptor_set_layout(&layout_info, None) }?;
 
-        // owns what exists so far, so every early return cleans up
         let mut table = Self {
             layout,
             pool: vk::DescriptorPool::null(),
             set: vk::DescriptorSet::null(),
             count,
-            logical: Rc::clone(logical),
         };
-
-        let pool_size = vk::DescriptorPoolSize::default()
-            .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .descriptor_count(count);
-        let pool_sizes = [pool_size];
-        let pool_info = vk::DescriptorPoolCreateInfo::default()
-            .flags(pool_flags)
-            .max_sets(1)
-            .pool_sizes(&pool_sizes);
-        table.pool = unsafe { logical.create_descriptor_pool(&pool_info, None) }?;
-
-        let layouts = [layout];
-        let allocate_info = vk::DescriptorSetAllocateInfo::default()
-            .descriptor_pool(table.pool)
-            .set_layouts(&layouts);
-        let sets = unsafe { logical.allocate_descriptor_sets(&allocate_info) }?;
-        table.set = sets.first().copied().ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
+        table
+            .allocate(logical, pool_flags)
+            .inspect_err(|_| table.destroy(logical))?;
 
         Ok(table)
     }
 
-    pub(crate) fn count(&self) -> u32 {
-        self.count
+    pub(super) fn destroy(self, logical: &LogicalDevice) {
+        unsafe {
+            logical.destroy_descriptor_pool(self.pool, None);
+            logical.destroy_descriptor_set_layout(self.layout, None);
+        }
     }
 
-    pub(crate) fn write(&self, infos: &[vk::DescriptorImageInfo]) {
+    pub(super) fn write(&self, logical: &LogicalDevice, infos: &[vk::DescriptorImageInfo]) {
         let write = vk::WriteDescriptorSet::default()
             .dst_set(self.set)
             .dst_binding(0)
             .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
             .image_info(infos);
 
-        unsafe { self.logical.update_descriptor_sets(std::slice::from_ref(&write), &[]) }
+        unsafe { logical.update_descriptor_sets(std::slice::from_ref(&write), &[]) }
     }
-}
 
-impl Drop for BindlessTable {
-    fn drop(&mut self) {
-        unsafe {
-            self.logical.destroy_descriptor_pool(self.pool, None);
-            self.logical.destroy_descriptor_set_layout(self.layout, None);
-        }
+    pub(crate) fn count(&self) -> u32 {
+        self.count
+    }
+
+    fn allocate(&mut self, logical: &LogicalDevice, flags: vk::DescriptorPoolCreateFlags) -> Result<(), GpuError> {
+        let pool_size = vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+            .descriptor_count(self.count);
+        let pool_sizes = [pool_size];
+        let pool_info = vk::DescriptorPoolCreateInfo::default()
+            .flags(flags)
+            .max_sets(1)
+            .pool_sizes(&pool_sizes);
+        self.pool = unsafe { logical.create_descriptor_pool(&pool_info, None) }?;
+
+        let layouts = [self.layout];
+        let allocate_info = vk::DescriptorSetAllocateInfo::default()
+            .descriptor_pool(self.pool)
+            .set_layouts(&layouts);
+        let sets = unsafe { logical.allocate_descriptor_sets(&allocate_info) }?;
+        self.set = sets.first().copied().ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
+
+        Ok(())
     }
 }
