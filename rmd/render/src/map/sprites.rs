@@ -1,5 +1,5 @@
 use super::wire::{GpuSprite, gpu_sprite_offset, gpu_sprite_range, payload_bytes};
-use crate::{Frame, GpuError, MapViewFrame, UpdateRange, device::Device};
+use crate::{Frame, GpuError, MapViewFrame, SpriteInstance, UpdateRange, device::Device};
 
 const MIN_VIEW_CAPACITY: usize = 1024;
 
@@ -14,6 +14,21 @@ struct View {
     base: u32,
     count: usize,
     capacity: usize,
+    ranges: Vec<LevelRange>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LevelRange {
+    z: u32,
+    base: u32,
+    count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct VisibleRange {
+    pub(super) base: u32,
+    pub(super) count: u32,
+    pub(super) underlay_count: u32,
 }
 
 impl SpriteStore {
@@ -62,6 +77,7 @@ impl SpriteStore {
                 base,
                 count,
                 capacity,
+                ranges: level_ranges(view.sprite_instances),
             });
         }
 
@@ -94,6 +110,13 @@ impl SpriteStore {
         self.views = views;
 
         Ok(())
+    }
+
+    // where the view's sprites start in the buffer and which of them its level shows
+    pub(super) fn visible(&self, view: usize, active_z: u32, underlay_depth: u32) -> Option<(u32, VisibleRange)> {
+        let view = self.views.get(view)?;
+
+        Some((view.base, visible_range(&view.ranges, active_z, underlay_depth)))
     }
 
     fn update(&mut self, device: &mut Device, frame: &Frame<'_>) -> Result<bool, GpuError> {
@@ -137,6 +160,10 @@ impl SpriteStore {
         for (index, _) in &plans {
             let view = &frame.map_views[*index];
             let uploaded = &mut self.views[*index];
+            if uploaded.count != view.sprite_instances.len() {
+                uploaded.ranges = level_ranges(view.sprite_instances);
+            }
+
             uploaded.revision = view.revision;
             uploaded.count = view.sprite_instances.len();
         }
@@ -229,6 +256,49 @@ fn valid_update_range(range: Option<UpdateRange>, len: usize) -> bool {
     range.is_none_or(|range| range.start <= range.end && range.end <= len)
 }
 
+fn level_ranges(sprite_instances: &[SpriteInstance]) -> Vec<LevelRange> {
+    let mut ranges: Vec<LevelRange> = Vec::new();
+
+    for (index, sprite) in sprite_instances.iter().enumerate() {
+        if let Some(range) = ranges.last_mut()
+            && range.z == sprite.z
+        {
+            range.count += 1;
+        } else {
+            ranges.push(LevelRange {
+                z: sprite.z,
+                base: index as u32,
+                count: 1,
+            });
+        }
+    }
+
+    ranges
+}
+
+fn visible_range(ranges: &[LevelRange], active_z: u32, underlay_depth: u32) -> VisibleRange {
+    let minimum_z = active_z.saturating_sub(underlay_depth).max(1);
+    let mut underlays = (0, 0);
+    let mut active = (0, 0);
+
+    for range in ranges {
+        if (minimum_z..active_z).contains(&range.z) {
+            if underlays.1 == 0 {
+                underlays.0 = range.base;
+            }
+            underlays.1 += range.count;
+        } else if range.z == active_z {
+            active = (range.base, range.count);
+        }
+    }
+
+    VisibleRange {
+        base: if underlays.1 == 0 { active.0 } else { underlays.0 },
+        count: underlays.1 + active.1,
+        underlay_count: underlays.1,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +351,126 @@ mod tests {
         assert!(merged_ranges(std::iter::empty()).is_empty());
     }
 
+    #[test]
+    fn adjacent_instances_are_grouped_into_level_ranges() {
+        let sprites = [sprite(1), sprite(1), sprite(2), sprite(4), sprite(4), sprite(4)];
+
+        assert_eq!(
+            level_ranges(&sprites),
+            [
+                LevelRange {
+                    z: 1,
+                    base: 0,
+                    count: 2
+                },
+                LevelRange {
+                    z: 2,
+                    base: 2,
+                    count: 1
+                },
+                LevelRange {
+                    z: 4,
+                    base: 3,
+                    count: 3
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn visible_ranges_select_only_the_active_level_and_configured_underlays() {
+        let ranges = [
+            LevelRange {
+                z: 1,
+                base: 0,
+                count: 2,
+            },
+            LevelRange {
+                z: 2,
+                base: 2,
+                count: 3,
+            },
+            LevelRange {
+                z: 3,
+                base: 5,
+                count: 4,
+            },
+            LevelRange {
+                z: 4,
+                base: 9,
+                count: 5,
+            },
+        ];
+
+        assert_eq!(
+            visible_range(&ranges, 3, 2),
+            VisibleRange {
+                base: 0,
+                count: 9,
+                underlay_count: 5,
+            }
+        );
+    }
+
+    #[test]
+    fn a_view_without_underlays_starts_at_the_active_level() {
+        let ranges = [
+            LevelRange {
+                z: 1,
+                base: 0,
+                count: 2,
+            },
+            LevelRange {
+                z: 2,
+                base: 2,
+                count: 3,
+            },
+        ];
+
+        assert_eq!(
+            visible_range(&ranges, 2, 0),
+            VisibleRange {
+                base: 2,
+                count: 3,
+                underlay_count: 0,
+            }
+        );
+        assert_eq!(visible_range(&ranges, 9, 2), VisibleRange::default());
+    }
+
+    #[test]
+    fn underlay_depth_clamps_at_the_bottom_and_can_be_disabled() {
+        let ranges = [
+            LevelRange {
+                z: 1,
+                base: 0,
+                count: 2,
+            },
+            LevelRange {
+                z: 2,
+                base: 2,
+                count: 3,
+            },
+        ];
+
+        assert_eq!(
+            visible_range(&ranges, 2, 9),
+            VisibleRange {
+                base: 0,
+                count: 5,
+                underlay_count: 2,
+            }
+        );
+        assert_eq!(
+            visible_range(&ranges, 2, 0),
+            VisibleRange {
+                base: 2,
+                count: 3,
+                underlay_count: 0,
+            }
+        );
+    }
+
     fn update(previous_revision: u64, start: usize, end: usize) -> FrameUpdate {
         FrameUpdate {
             previous_revision,
@@ -301,6 +491,7 @@ mod tests {
             base,
             count,
             capacity,
+            ranges: Vec::new(),
         }
     }
 

@@ -28,6 +28,11 @@ const SPRITE_FLAG_CLICK_THROUGH: u32 = 1 << 10;
 const SPRITE_FLAGS_SHIFT: u32 = 21;
 const SPRITE_TEXTURE_MASK: u32 = (1 << SPRITE_FLAGS_SHIFT) - 1;
 pub(crate) const SPRITE_TEXTURE_CAPACITY: u32 = SPRITE_TEXTURE_MASK + 1;
+// the cull sorts visible sprites into one list per kind
+pub(super) const SPRITE_LIST_SCENE: u32 = 0;
+pub(super) const SPRITE_LIST_OVERLAY_LIGHT: u32 = 1;
+pub(super) const SPRITE_LIST_AREA_OUTLINE: u32 = 2;
+pub(super) const SPRITE_LISTS: u32 = 3;
 
 pub(super) fn gpu_sprite_offset(start: usize) -> Result<u64, GpuError> {
     start
@@ -113,7 +118,7 @@ fn gpu_sprite(index: usize, sprite: &SpriteInstance) -> Result<GpuSprite, GpuErr
     })
 }
 
-fn owner_words(owner: PrefabInstanceId) -> [u32; 2] {
+pub(super) fn owner_words(owner: PrefabInstanceId) -> [u32; 2] {
     split_owner(owner.get())
 }
 

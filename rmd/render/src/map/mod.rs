@@ -1,21 +1,29 @@
+mod cull;
 mod sprites;
 mod wire;
 
 #[cfg(test)]
 mod fixtures;
 
-use self::sprites::SpriteStore;
+use ash::vk;
+
 pub(crate) use self::wire::SPRITE_TEXTURE_CAPACITY;
+use self::{
+    cull::{CullView, CulledSprites},
+    sprites::SpriteStore,
+};
 use crate::{Frame, GpuError, device::Device, renderer::BLACK};
 
 pub(crate) struct MapPass {
     sprites: SpriteStore,
+    culled: Vec<CulledSprites>,
 }
 
 impl MapPass {
     pub(crate) fn new(device: &Device) -> Result<Self, GpuError> {
         Ok(Self {
             sprites: SpriteStore::new(device)?,
+            culled: Vec::new(),
         })
     }
 
@@ -24,7 +32,28 @@ impl MapPass {
     }
 
     pub(crate) fn sync(&mut self, device: &mut Device, frame: &Frame<'_>) -> Result<(), GpuError> {
-        self.sprites.sync(device, frame)
+        self.sprites.sync(device, frame)?;
+
+        self.cull(frame)
+    }
+
+    fn cull(&mut self, frame: &Frame<'_>) -> Result<(), GpuError> {
+        let drawn = frame
+            .map_views
+            .iter()
+            .enumerate()
+            .filter(|(_, view)| !view.rect.is_empty());
+        self.culled.resize_with(drawn.clone().count(), CulledSprites::default);
+
+        for (culled, (index, view)) in self.culled.iter_mut().zip(drawn) {
+            let (base, visible) = self
+                .sprites
+                .visible(index, view.active_z, frame.underlay_depth)
+                .ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
+            culled.cull(view.sprite_instances, base, visible, &CullView::new(view, frame));
+        }
+
+        Ok(())
     }
 
     // one image per drawn map view, in the order the interface numbers them
