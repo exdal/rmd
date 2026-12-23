@@ -36,7 +36,8 @@ pub(super) fn record(
                     group_count,
                 },
             )
-            .dispatch(group_count, 1, 1);
+            .dispatch(group_count, 1, 1)
+            .end_compute();
     }
 
     Ok(())

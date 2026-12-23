@@ -166,7 +166,8 @@ pub(super) fn record(
                 ..*camera
             },
         )
-        .draw(4, outlines.count);
+        .draw(4, outlines.count)
+        .end_rendering();
 
     Ok(())
 }

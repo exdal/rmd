@@ -167,7 +167,8 @@ pub(super) fn record(
                 ..scene.camera
             },
         )
-        .draw(4, active.count);
+        .draw(4, active.count)
+        .end_rendering();
 
     if interaction.has_highlight || !interaction.guides.is_empty() {
         let picked = upload_frame(module, BufferUsage::STORAGE, &interaction.picked_owners)?;
@@ -194,7 +195,8 @@ pub(super) fn record(
                 .specialize(spec::HIGHLIGHT_TINT, interaction.highlight_tint)
                 .specialize(spec::DELETE_MODE, interaction.delete_mode)
                 .push_constants(0, &interaction.push)
-                .draw(4, 1);
+                .draw(4, 1)
+                .end_rendering();
         }
 
         if !interaction.guides.is_empty() {
@@ -215,7 +217,8 @@ pub(super) fn record(
                 .bind_buffer(0, 2, scene.sprites)
                 .bind_buffer(0, 3, picked)
                 .push_constants(0, &interaction.guide_push)
-                .draw(4, interaction.guides.len() as u32);
+                .draw(4, interaction.guides.len() as u32)
+                .end_rendering();
         }
     }
 
@@ -229,7 +232,8 @@ pub(super) fn record(
             .bind_image(0, 1, visibility)
             .bind_buffer(0, 3, result)
             .push_constants(0, pick)
-            .dispatch(1, 1, 1);
+            .dispatch(1, 1, 1)
+            .end_compute();
         module.export(result, Access::HOST_READ, Domain::HOST);
     }
 

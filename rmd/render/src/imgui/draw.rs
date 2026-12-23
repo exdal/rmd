@@ -211,7 +211,8 @@ impl ImGuiPass {
                         .bind_texture(0, 0, &view, gir::Sampler::from(draw.sampler))
                         .draw_indexed(draw.index_count, 1, draw.index_offset, draw.vertex_offset, 0);
                 }
-            });
+            })
+            .end_rendering();
 
         Ok(())
     }

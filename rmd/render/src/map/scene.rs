@@ -106,6 +106,13 @@ pub(super) struct Scene<'a> {
     pub(super) lights: Option<Lights>,
 }
 
+#[derive(Clone, Copy)]
+struct MapTargets {
+    color: gir::ValueId,
+    emissive: gir::ValueId,
+    level_depth: Option<gir::ValueId>,
+}
+
 pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene: &Scene<'_>) -> gir::ValueId {
     let name = scene.name;
     let visible = scene.visible;
@@ -141,6 +148,11 @@ pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene:
 
         depth
     });
+    let targets = MapTargets {
+        color,
+        emissive,
+        level_depth,
+    };
 
     if scene.blur_underlays {
         let underlay = module.transient_image(&ImageInfo {
@@ -155,8 +167,10 @@ pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene:
             module,
             pipelines,
             scene,
-            visible,
-            (underlay, emissive, level_depth),
+            MapTargets {
+                color: underlay,
+                ..targets
+            },
             false,
             &format!("{name} underlays"),
         );
@@ -168,18 +182,11 @@ pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene:
             .broadcast_color_blend_preset(BlendPreset::PREMULTIPLIED_ALPHA_BLEND)
             .bind_texture(0, 0, underlay, gir::Sampler::from(scene.blur_sampler))
             .push_constants(0, &BlurPush::new(&scene.camera))
-            .draw(3, 1);
+            .draw(3, 1)
+            .end_rendering();
     }
 
-    draw_map(
-        module,
-        pipelines,
-        scene,
-        visible,
-        (color, emissive, level_depth),
-        true,
-        &format!("{name} sprites"),
-    );
+    draw_map(module, pipelines, scene, targets, true, &format!("{name} sprites"));
 
     let resolved = module.transient_image(&ImageInfo {
         extent: scene.extent,
@@ -232,7 +239,8 @@ pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene:
                     ..scene.camera
                 },
             )
-            .draw(4, active.count);
+            .draw(4, active.count)
+            .end_rendering();
 
         module
             .begin_rendering(&[(resolved, Access::COLOR_RW)])
@@ -245,7 +253,8 @@ pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene:
             .bind_image(0, 3, overlay_lightmap)
             .bind_image(0, 4, level_depth)
             .push_constants(0, &lights.push)
-            .draw(3, 1);
+            .draw(3, 1)
+            .end_rendering();
     } else {
         module
             .begin_rendering(&[(resolved, Access::COLOR_RW)])
@@ -253,13 +262,17 @@ pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene:
             .bind_graphics_pipeline(pipelines.resolve)
             .broadcast_color_blend_preset(BlendPreset::OFF)
             .bind_image(0, 0, color)
-            .draw(3, 1);
+            .draw(3, 1)
+            .end_rendering();
     }
 
     if scene.draws_area_outlines {
         let outlines = scene.culled.segment(SPRITE_LIST_AREA_OUTLINE, true);
         module
-            .begin_rendering(&[(resolved, Access::COLOR_RW), (visible, Access::VERTEX_READ)])
+            .begin_rendering(&[
+                (resolved, Access::COLOR_RW), //
+                (visible, Access::VERTEX_READ),
+            ])
             .with_name(&format!("{name} area outlines"))
             .bind_graphics_pipeline(pipelines.sprite)
             .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
@@ -276,38 +289,40 @@ pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene:
                     ..scene.camera
                 },
             )
-            .draw(4, outlines.count);
+            .draw(4, outlines.count)
+            .end_rendering();
     }
 
     resolved
 }
 
 fn draw_map(
-    module: &mut gir::Module<'_>, pipelines: &Pipelines, scene: &Scene<'_>, visible: gir::ValueId,
-    (color, emissive, level_depth): (gir::ValueId, gir::ValueId, Option<gir::ValueId>), is_active: bool, name: &str,
+    module: &mut gir::Module<'_>, pipelines: &Pipelines, scene: &Scene<'_>, targets: MapTargets, is_active: bool,
+    name: &str,
 ) {
     let segment = scene.culled.segment(SPRITE_LIST_SCENE, is_active);
 
     let mut attachments = vec![
-        (color, Access::COLOR_RW),
-        (emissive, Access::COLOR_RW),
-        (visible, Access::VERTEX_READ),
+        (targets.color, Access::COLOR_RW),
+        (targets.emissive, Access::COLOR_RW),
+        (scene.visible, Access::VERTEX_READ),
     ];
-    if let Some(level_depth) = level_depth {
+    if let Some(level_depth) = targets.level_depth {
         attachments.push((level_depth, Access::DEPTH_STENCIL_RW));
     }
 
-    let mut pass = module.begin_rendering(&attachments);
-    pass.with_name(name)
+    let pass = module
+        .begin_rendering(&attachments)
+        .with_name(name)
         .bind_graphics_pipeline(pipelines.scene)
         .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
         .broadcast_color_blend_preset(BlendPreset::PREMULTIPLIED_ALPHA_BLEND);
-    if level_depth.is_some() {
+    if targets.level_depth.is_some() {
         pass.set_depth(&LEVEL_DEPTH_WRITE);
     }
 
     pass.bind_buffer(0, 1, scene.sprites)
-        .bind_buffer(0, 2, visible)
+        .bind_buffer(0, 2, scene.visible)
         .specialize(spec::SHOW_AREAS, scene.show_areas)
         .specialize(spec::SHOW_AREA_OUTLINES, scene.show_area_outlines)
         .push_constants(
@@ -317,7 +332,8 @@ fn draw_map(
                 ..scene.camera
             },
         )
-        .draw(4, segment.count);
+        .draw(4, segment.count)
+        .end_rendering();
 }
 
 #[cfg(test)]

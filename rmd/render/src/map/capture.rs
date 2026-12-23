@@ -190,7 +190,8 @@ impl MapPass {
                     .bind_image(0, 0, scene)
                     .bind_buffer(0, 1, pixels)
                     .push_constants(0, &[chunk, chunk])
-                    .dispatch(groups, groups, 1);
+                    .dispatch(groups, groups, 1)
+                    .end_compute();
                 module.export(pixels, Access::HOST_READ, Domain::HOST);
 
                 Ok(())
