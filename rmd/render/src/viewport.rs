@@ -19,6 +19,9 @@ pub struct SecondaryViewport {
 }
 
 impl SecondaryViewport {
+    /// # Safety
+    ///
+    /// works on my machine
     pub unsafe fn new(
         id: u32, window: RawWindowHandle, display: RawDisplayHandle, size: [u32; 2], draw_data: NonNull<DrawData>,
         keepalive: Arc<dyn Any>,
