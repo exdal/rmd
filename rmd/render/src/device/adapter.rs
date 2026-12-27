@@ -1,4 +1,4 @@
-use ash::{khr, vk};
+use ash::{ext, khr, vk};
 
 use super::instance::{Instance, MINIMUM_API, has_extension};
 use crate::error::{GpuError, RejectedDevice, Shortfall};
@@ -19,6 +19,7 @@ pub(crate) struct Limits {
 
 pub(super) struct Adapter {
     pub(super) handle: vk::PhysicalDevice,
+    pub(super) api_version: u32,
     pub(super) graphics_family: u32,
     pub(super) limits: Limits,
     pub(super) info: AdapterInfo,
@@ -94,7 +95,7 @@ impl Adapter {
     fn inspect(
         instance: &Instance, handle: vk::PhysicalDevice, properties: &vk::PhysicalDeviceProperties,
     ) -> Result<Self, Vec<Shortfall>> {
-        // older devices leave the Vulkan 1.2 feature and property structs unfilled, so every later check would misfire
+        // the feature and property queries below are core since Vulkan 1.1
         if properties.api_version < MINIMUM_API {
             return Err(vec![Shortfall::ApiVersion {
                 found: properties.api_version,
@@ -102,34 +103,58 @@ impl Adapter {
         }
 
         let mut shortfalls = Vec::new();
-        match unsafe { instance.enumerate_device_extension_properties(handle) } {
+        let extensions = match unsafe { instance.enumerate_device_extension_properties(handle) } {
             Ok(extensions) => {
                 if !has_extension(&extensions, khr::swapchain::NAME) {
                     shortfalls.push(Shortfall::NoSwapchain);
                 }
+
+                extensions
             },
-            Err(e) => shortfalls.push(Shortfall::ExtensionQueryFailed(e)),
+            Err(e) => {
+                shortfalls.push(Shortfall::ExtensionQueryFailed(e));
+
+                Vec::new()
+            },
+        };
+
+        // both are core since Vulkan 1.2, without them their structs stay zeroed
+        let is_vulkan_1_2 = properties.api_version >= vk::API_VERSION_1_2;
+        let has_descriptor_indexing = is_vulkan_1_2 || has_extension(&extensions, ext::descriptor_indexing::NAME);
+        let has_driver_properties = is_vulkan_1_2 || has_extension(&extensions, khr::driver_properties::NAME);
+
+        let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default();
+        let mut features = vk::PhysicalDeviceFeatures2::default();
+        if has_descriptor_indexing {
+            features = features.push_next(&mut indexing);
         }
 
-        let mut vk12 = vk::PhysicalDeviceVulkan12Features::default();
-        let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut vk12);
         unsafe { instance.get_physical_device_features2(handle, &mut features) };
         if features.features.independent_blend == vk::FALSE {
             shortfalls.push(Shortfall::MissingFeature("independentBlend"));
         }
 
-        if vk12.runtime_descriptor_array == vk::FALSE {
+        if indexing.runtime_descriptor_array == vk::FALSE {
             shortfalls.push(Shortfall::MissingFeature("runtimeDescriptorArray"));
         }
 
-        if vk12.shader_sampled_image_array_non_uniform_indexing == vk::FALSE {
+        if indexing.shader_sampled_image_array_non_uniform_indexing == vk::FALSE {
             shortfalls.push(Shortfall::MissingFeature("shaderSampledImageArrayNonUniformIndexing"));
         }
 
-        let is_update_after_bind = vk12.descriptor_binding_sampled_image_update_after_bind == vk::TRUE;
+        let is_update_after_bind = indexing.descriptor_binding_sampled_image_update_after_bind == vk::TRUE;
 
-        let mut vk12_properties = vk::PhysicalDeviceVulkan12Properties::default();
-        let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut vk12_properties);
+        let mut indexing_properties = vk::PhysicalDeviceDescriptorIndexingProperties::default();
+        let mut driver_properties = vk::PhysicalDeviceDriverProperties::default();
+        let mut properties2 = vk::PhysicalDeviceProperties2::default();
+        if has_descriptor_indexing {
+            properties2 = properties2.push_next(&mut indexing_properties);
+        }
+
+        if has_driver_properties {
+            properties2 = properties2.push_next(&mut driver_properties);
+        }
+
         unsafe { instance.get_physical_device_properties2(handle, &mut properties2) };
 
         let families = unsafe { instance.get_physical_device_queue_family_properties(handle) };
@@ -146,7 +171,7 @@ impl Adapter {
         }
 
         let limits = properties.limits;
-        let max_bindless_textures = bindless_texture_limit(&limits, &vk12_properties, is_update_after_bind);
+        let max_bindless_textures = bindless_texture_limit(&limits, &indexing_properties, is_update_after_bind);
         if max_bindless_textures == 0 {
             shortfalls.push(Shortfall::NoBindlessTextures);
         }
@@ -157,6 +182,7 @@ impl Adapter {
 
         Ok(Self {
             handle,
+            api_version: properties.api_version,
             graphics_family,
             limits: Limits {
                 max_bindless_textures,
@@ -166,22 +192,23 @@ impl Adapter {
             },
             info: AdapterInfo {
                 name: device_name(properties),
-                driver: driver_string(&vk12_properties),
+                driver: driver_string(&driver_properties),
             },
         })
     }
 }
 
 fn bindless_texture_limit(
-    limits: &vk::PhysicalDeviceLimits, vk12: &vk::PhysicalDeviceVulkan12Properties, is_update_after_bind: bool,
+    limits: &vk::PhysicalDeviceLimits, indexing: &vk::PhysicalDeviceDescriptorIndexingProperties,
+    is_update_after_bind: bool,
 ) -> u32 {
     if is_update_after_bind {
-        return vk12
+        return indexing
             .max_per_stage_descriptor_update_after_bind_sampled_images
-            .min(vk12.max_descriptor_set_update_after_bind_sampled_images)
-            .min(vk12.max_per_stage_descriptor_update_after_bind_samplers)
-            .min(vk12.max_descriptor_set_update_after_bind_samplers)
-            .min(vk12.max_per_stage_update_after_bind_resources.saturating_sub(1));
+            .min(indexing.max_descriptor_set_update_after_bind_sampled_images)
+            .min(indexing.max_per_stage_descriptor_update_after_bind_samplers)
+            .min(indexing.max_descriptor_set_update_after_bind_samplers)
+            .min(indexing.max_per_stage_update_after_bind_resources.saturating_sub(1));
     }
 
     limits
@@ -200,11 +227,12 @@ fn device_name(properties: &vk::PhysicalDeviceProperties) -> String {
         .into_owned()
 }
 
-fn driver_string(properties: &vk::PhysicalDeviceVulkan12Properties) -> String {
-    let name = properties
-        .driver_name_as_c_str()
-        .unwrap_or(c"unknown")
-        .to_string_lossy();
+fn driver_string(properties: &vk::PhysicalDeviceDriverProperties) -> String {
+    let name = properties.driver_name_as_c_str().unwrap_or_default().to_string_lossy();
+    if name.is_empty() {
+        return "unknown driver".to_owned();
+    }
+
     let info = properties.driver_info_as_c_str().unwrap_or_default().to_string_lossy();
     if info.is_empty() {
         return name.into_owned();

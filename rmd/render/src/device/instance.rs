@@ -6,7 +6,9 @@ use raw_window_handle::RawWindowHandle;
 use super::surface;
 use crate::error::GpuError;
 
-pub(super) const MINIMUM_API: u32 = vk::make_api_version(0, 1, 3, 0);
+pub(super) const MINIMUM_API: u32 = vk::API_VERSION_1_1;
+// the newest version used, where the device has it
+const TARGET_API: u32 = vk::API_VERSION_1_3;
 
 pub(crate) struct Instance {
     entry: ash::Entry,
@@ -48,7 +50,7 @@ impl Instance {
             .application_version(vk::make_api_version(0, 0, 0, 0))
             .engine_name(c"gir")
             .engine_version(vk::make_api_version(0, 0, 0, 0))
-            .api_version(MINIMUM_API);
+            .api_version(TARGET_API);
 
         let create_info = vk::InstanceCreateInfo::default()
             .application_info(&app_info)

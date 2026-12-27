@@ -1,6 +1,5 @@
 use ash::vk;
 
-const MAYBE: &str = "If you have a graphics card that supports Vulkan 1.2, create an issue on GitHub with your GPU (I might just add support for it)";
 const USUALLY_THE_SOLUTION: &str = "Install or update the graphics driver";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +70,7 @@ impl std::fmt::Display for GpuError {
             ),
             Self::InstanceTooOld { found } => write!(
                 f,
-                "the Vulkan runtime is version {}, but Vulkan 1.3 is required: {USUALLY_THE_SOLUTION}.\n{MAYBE}",
+                "the Vulkan runtime is version {}, but Vulkan 1.1 is required: {USUALLY_THE_SOLUTION}",
                 format_version(*found)
             ),
             Self::MissingInstanceExtension(name) => write!(
@@ -166,7 +165,7 @@ impl std::fmt::Display for Shortfall {
         match self {
             Self::ApiVersion { found } => write!(
                 f,
-                "supports Vulkan {}, but Vulkan 1.3 is required",
+                "supports Vulkan {}, but Vulkan 1.1 is required",
                 format_version(*found)
             ),
             Self::ExtensionQueryFailed(e) => write!(f, "its extensions could not be listed ({e})"),
@@ -246,7 +245,7 @@ mod tests {
             RejectedDevice {
                 name: "Old GPU".into(),
                 shortfalls: vec![Shortfall::ApiVersion {
-                    found: vk::make_api_version(0, 1, 2, 198),
+                    found: vk::make_api_version(0, 1, 0, 198),
                 }],
             },
             RejectedDevice {
@@ -258,7 +257,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "no GPU supports what this application needs:\n\
-             - Old GPU: supports Vulkan 1.2.198, but Vulkan 1.3 is required\n\
+             - Old GPU: supports Vulkan 1.0.198, but Vulkan 1.1 is required\n\
              - Other GPU: it cannot present to a window (no swapchain support), it lacks the independentBlend feature"
         );
     }
@@ -266,9 +265,9 @@ mod tests {
     #[test]
     fn old_instance_version_is_formatted() {
         let error = GpuError::InstanceTooOld {
-            found: vk::make_api_version(0, 1, 1, 7),
+            found: vk::make_api_version(0, 1, 0, 7),
         };
 
-        assert!(error.to_string().contains("version 1.1.7,"));
+        assert!(error.to_string().contains("version 1.0.7,"));
     }
 }

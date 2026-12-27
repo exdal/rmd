@@ -515,7 +515,7 @@
                 "parameters": [
                     {
                         "name": "vertex_id",
-                        "semanticName": "SV_VERTEXID",
+                        "semanticName": "SV_VULKANVERTEXID",
                         "type": {
                             "kind": "scalar",
                             "scalarType": "uint32",
@@ -526,7 +526,7 @@
                     },
                     {
                         "name": "instance_id",
-                        "semanticName": "SV_INSTANCEID",
+                        "semanticName": "SV_VULKANINSTANCEID",
                         "type": {
                             "kind": "scalar",
                             "scalarType": "uint32",
@@ -577,7 +577,7 @@
             "parameters": [
                 {
                     "name": "vertex_id",
-                    "semanticName": "SV_VERTEXID",
+                    "semanticName": "SV_VULKANVERTEXID",
                     "type": {
                         "kind": "scalar",
                         "scalarType": "uint32",
@@ -588,7 +588,7 @@
                 },
                 {
                     "name": "instance_id",
-                    "semanticName": "SV_INSTANCEID",
+                    "semanticName": "SV_VULKANINSTANCEID",
                     "type": {
                         "kind": "scalar",
                         "scalarType": "uint32",

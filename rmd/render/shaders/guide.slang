@@ -33,8 +33,8 @@ static const f32x2 CORNERS[4] = {
 
 [shader("vertex")]
 func vs_main(
-    u32 vertex_id : SV_VertexID,
-    u32 instance_id : SV_InstanceID,
+    u32 vertex_id : SV_VulkanVertexID,
+    u32 instance_id : SV_VulkanInstanceID,
     uniform f32x2 viewport,
     uniform u32 picked_count,
     uniform f32 stripe_offset

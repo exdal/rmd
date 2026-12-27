@@ -252,8 +252,18 @@ impl Device {
 
 impl Gir {
     fn new(instance: &Instance, adapter: &Adapter, logical: &LogicalDevice) -> Result<Self, GpuError> {
-        let mut features =
-            VulkanFeature::TIMELINE_SEMAPHORE | VulkanFeature::SYNCHRONIZATION_2 | VulkanFeature::BUFFER_DEVICE_ADDRESS;
+        // what LogicalDevice enables for the version
+        let mut features = VulkanFeature::empty();
+        let mut rendering = gir::ExecutionModel::RENDER_PASS;
+        if adapter.api_version >= vk::API_VERSION_1_2 {
+            features |= VulkanFeature::TIMELINE_SEMAPHORE;
+        }
+
+        if adapter.api_version >= vk::API_VERSION_1_3 {
+            features |= VulkanFeature::SYNCHRONIZATION_2;
+            rendering = gir::ExecutionModel::DYNAMIC_RENDERING;
+        }
+
         if instance.has_debug_utils() {
             features |= VulkanFeature::DEBUG_UTILS;
         }
@@ -270,9 +280,7 @@ impl Gir {
             compute: None,
             transfer: None,
             features,
-            execution_model: gir::ExecutionModel::DYNAMIC_RENDERING
-                | gir::ExecutionModel::DESCRIPTOR_SETS
-                | gir::ExecutionModel::BINDLESS,
+            execution_model: rendering | gir::ExecutionModel::DESCRIPTOR_SETS | gir::ExecutionModel::BINDLESS,
             frames_in_flight: FRAMES_IN_FLIGHT,
         };
         let context = unsafe { VulkanContext::new(&info) }?;
