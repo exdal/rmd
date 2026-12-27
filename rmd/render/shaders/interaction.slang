@@ -3,7 +3,7 @@ import spec;
 import sprite_shared;
 
 [[vk::binding(1, 0)]]
-Texture2D<u32> visibility;
+Texture2D<f32x4> visibility;
 
 [[vk::binding(2, 0)]]
 StructuredBuffer<Sprite> sprites;
@@ -23,7 +23,7 @@ struct VSOutput {
 };
 
 [shader("vertex")]
-func vs_main(u32 vertex_id : SV_VertexID) -> VSOutput {
+func vs_main(u32 vertex_id : SV_VulkanVertexID) -> VSOutput {
     let uv = f32x2((vertex_id << 1) & 2, vertex_id & 2);
 
     VSOutput output;
@@ -40,12 +40,12 @@ func owner_for(u32 visibility_id) -> u32x2 {
     return visibility_id == 0 ? u32x2(0) : sprites[visibility_id - 1].owner;
 }
 
-func owner_at(i32x2 pixel, u32 width, u32 height) -> u32x2 {
-    if (pixel.x < 0 || pixel.y < 0 || pixel.x >= i32(width) || pixel.y >= i32(height)) {
+func owner_at(i32x2 pixel, i32x2 viewport) -> u32x2 {
+    if (pixel.x < 0 || pixel.y < 0 || pixel.x >= viewport.x || pixel.y >= viewport.y) {
         return u32x2(0);
     }
 
-    return owner_for(visibility.Load(i32x3(pixel, 0)));
+    return owner_for(unpack_visibility(visibility.Load(i32x3(pixel, 0))));
 }
 
 func is_highlighted_owner(u32x2 owner, u32 picked_count, u32x2 hovered_owner) -> bool {
@@ -100,16 +100,14 @@ func fs_main(
     uniform u32 picked_count,
     uniform f32 stripe_offset,
     uniform u32x2 focused_area_owner,
-    uniform u32 connected_count
+    uniform u32 connected_count,
+    uniform i32x2 viewport
 ) -> f32x4 {
     let pixel = i32x2(input.position.xy);
-    u32 width;
-    u32 height;
-    visibility.GetDimensions(width, height);
 
     var hovered_owner = u32x2(0);
     if (cursor_valid != 0) {
-        let hovered = visibility.Load(i32x3(i32x2(cursor), 0));
+        let hovered = unpack_visibility(visibility.Load(i32x3(i32x2(cursor), 0)));
         // a focused area makes every tool inert outside it, so nothing out there highlights
         let reachable = !any(focused_area_owner != u32x2(0)) ||
             (hovered != 0 && all(sprites[hovered - 1].area_owner == focused_area_owner));
@@ -122,7 +120,7 @@ func fs_main(
         discard;
     }
 
-    let owner = owner_at(pixel, width, height);
+    let owner = owner_at(pixel, viewport);
     let on_picked = contains_owner(picked_owners, picked_count, owner);
     if (on_picked) {
         if (!HIGHLIGHT_TINT) {
@@ -157,7 +155,7 @@ func fs_main(
                     continue;
                 }
 
-                let neighbor = owner_at(pixel + i32x2(x, y), width, height);
+                let neighbor = owner_at(pixel + i32x2(x, y), viewport);
                 if (is_highlighted_owner(neighbor, picked_count, hovered_owner)) {
                     nearest = i32x2(x, y);
                     nearest_distance = distance;
@@ -188,5 +186,5 @@ func cs_pick(
     uniform u32x2 cursor,
     uniform u32 cursor_valid
 ) {
-    pick_result[0] = cursor_valid == 0 ? 0 : visibility.Load(i32x3(i32x2(cursor), 0));
+    pick_result[0] = cursor_valid == 0 ? 0 : unpack_visibility(visibility.Load(i32x3(i32x2(cursor), 0)));
 }

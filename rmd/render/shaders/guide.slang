@@ -11,7 +11,7 @@ struct GuideLine {
 StructuredBuffer<GuideLine> guide_lines;
 
 [[vk::binding(1, 0)]]
-Texture2D<u32> visibility;
+Texture2D<f32x4> visibility;
 
 [[vk::binding(2, 0)]]
 StructuredBuffer<Sprite> sprites;
@@ -33,8 +33,8 @@ static const f32x2 CORNERS[4] = {
 
 [shader("vertex")]
 func vs_main(
-    u32 vertex_id : SV_VertexID,
-    u32 instance_id : SV_InstanceID,
+    u32 vertex_id : SV_VulkanVertexID,
+    u32 instance_id : SV_VulkanInstanceID,
     uniform f32x2 viewport,
     uniform u32 picked_count,
     uniform f32 stripe_offset
@@ -55,13 +55,8 @@ func vs_main(
 }
 
 func owner_at(i32x2 pixel) -> u32x2 {
-    u32 width;
-    u32 height;
-    visibility.GetDimensions(width, height);
-    if (pixel.x < 0 || pixel.y < 0 || pixel.x >= i32(width) || pixel.y >= i32(height)) {
-        return u32x2(0);
-    }
-    let visibility_id = visibility.Load(i32x3(pixel, 0));
+    let visibility_id = unpack_visibility(visibility.Load(i32x3(pixel, 0)));
+
     return visibility_id == 0 ? u32x2(0) : sprites[visibility_id - 1].owner;
 }
 

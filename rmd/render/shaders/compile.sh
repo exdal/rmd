@@ -4,10 +4,15 @@ set -euo pipefail
 cd "$(dirname "$0")"
 rm -rf spirv && mkdir spirv
 
-capabilities=SPV_KHR_non_semantic_info+SPV_GOOGLE_user_type+spvSparseResidency+spvMinLod+spvFragmentFullyCoveredEXT+spvShaderNonUniformEXT
+capabilities=SPV_KHR_non_semantic_info+SPV_GOOGLE_user_type+spvSparseResidency+spvMinLod+spvFragmentFullyCoveredEXT
 
 compile() {
-    slangc "$1" -target spirv -profile glsl_450 -capability "$capabilities" -O2 -matrix-layout-row-major -force-glsl-scalar-layout -I . -entry "$2" -o "spirv/$3"
+    local json="spirv/${3%.spv}.json"
+    slangc "$1" -target spirv -profile glsl_450 -capability "$capabilities" -O2 -matrix-layout-row-major -force-glsl-scalar-layout -I . -entry "$2" -o "spirv/$3" -reflection-json "$json"
+
+    local line
+    line=$(sed 's/^[[:space:]]*//' "$json" | tr -d '\n')
+    echo "$line" > "$json"
 }
 
 compile sprite.slang vs_main sprite.vert.spv
@@ -15,10 +20,6 @@ compile sprite.slang fs_main sprite.frag.spv
 compile sprite.slang fs_scene sprite_scene.frag.spv
 compile sprite.slang fs_visibility sprite_visibility.frag.spv
 compile sprite.slang fs_overlay_light sprite_overlay_light.frag.spv
-
-compile sprite_cull.slang cs_classify sprite_cull_classify.comp.spv
-compile sprite_cull.slang cs_scan sprite_cull_scan.comp.spv
-compile sprite_cull.slang cs_compact sprite_cull_compact.comp.spv
 
 compile blur.slang vs_main blur.vert.spv
 compile blur.slang fs_main blur.frag.spv

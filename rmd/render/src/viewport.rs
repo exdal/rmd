@@ -3,9 +3,11 @@ use std::{any::Any, ptr::NonNull, sync::Arc};
 use ash::vk;
 use dear_imgui_rs::render::DrawData;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
-use vir::SwapChain;
 
-use crate::{Device, GpuError};
+use crate::{
+    GpuError,
+    device::{Device, Swapchain},
+};
 
 pub struct SecondaryViewport {
     id: u32,
@@ -19,9 +21,7 @@ pub struct SecondaryViewport {
 impl SecondaryViewport {
     /// # Safety
     ///
-    /// `draw_data` must stay valid until the `Renderer::draw_imgui` call that receives this
-    /// viewport returns. `keepalive` must own the native window behind `window`, so the surface
-    /// built on it never outlives it.
+    /// works on my machine
     pub unsafe fn new(
         id: u32, window: RawWindowHandle, display: RawDisplayHandle, size: [u32; 2], draw_data: NonNull<DrawData>,
         keepalive: Arc<dyn Any>,
@@ -45,125 +45,140 @@ impl SecondaryViewport {
     }
 }
 
-pub(crate) struct ViewportTarget {
-    pub(crate) id: u32,
-    pub(crate) swapchain: SwapChain,
-    pub(crate) extent: vk::Extent2D,
+pub(crate) struct Viewports {
+    targets: Vec<Target>,
+    // windows whose target could not be built, left undrawn until their size changes
+    failed: Vec<(u32, [u32; 2])>,
+}
+
+struct Target {
+    id: u32,
+    swapchain: Swapchain,
     surface: vk::SurfaceKHR,
     requested: [u32; 2],
-    stale: bool,
-    // dropped after the surface, see `destroy`
+    is_stale: bool,
+    // owns the native window, so it must outlive the surface
     keepalive: Arc<dyn Any>,
 }
 
-impl ViewportTarget {
-    fn create(device: &mut Device, viewport: &SecondaryViewport) -> Result<Self, GpuError> {
-        let surface = device.create_surface(viewport.window, viewport.display)?;
-        let [width, height] = viewport.size;
-        let (swapchain, extent, _) = match device.create_swapchain(surface, width, height, None) {
-            Ok(created) => created,
-            Err(error) => {
-                device.destroy_surface(surface);
-
-                return Err(error);
-            },
-        };
-
-        Ok(Self {
-            id: viewport.id,
-            swapchain,
-            extent,
-            surface,
-            requested: viewport.size,
-            stale: false,
-            keepalive: Arc::clone(&viewport.keepalive),
-        })
+impl Viewports {
+    pub(crate) const fn new() -> Self {
+        Self {
+            targets: Vec::new(),
+            failed: Vec::new(),
+        }
     }
 
-    fn recreate(&mut self, device: &mut Device, size: [u32; 2]) -> Result<(), GpuError> {
-        let (swapchain, extent, _) = device.create_swapchain(self.surface, size[0], size[1], Some(&self.swapchain))?;
-        let old = std::mem::replace(&mut self.swapchain, swapchain);
-        device.destroy_swapchain(old);
-        self.extent = extent;
-        self.requested = size;
-        self.stale = false;
+    pub(crate) fn sync(&mut self, device: &Device, viewports: &[SecondaryViewport]) -> Result<(), GpuError> {
+        self.failed.retain(|&(id, size)| {
+            viewports
+                .iter()
+                .any(|viewport| viewport.id == id && viewport.size == size)
+        });
+        let live = viewports
+            .iter()
+            .filter(|viewport| viewport.size[0] > 0 && viewport.size[1] > 0)
+            .filter(|viewport| !self.failed.contains(&(viewport.id, viewport.size)))
+            .collect::<Vec<_>>();
+        let is_changed = self.targets.len() != live.len()
+            || self.targets.iter().zip(&live).any(|(target, viewport)| {
+                target.id != viewport.id || target.is_stale || target.requested != viewport.size
+            });
+
+        if !is_changed {
+            return Ok(());
+        }
+
+        device.wait_idle()?;
+
+        let mut previous = std::mem::take(&mut self.targets);
+        for viewport in live {
+            let built = match previous.iter().position(|target| target.id == viewport.id) {
+                Some(index) => {
+                    let mut target = previous.swap_remove(index);
+                    let recreated = if target.is_stale || target.requested != viewport.size {
+                        target.recreate(device, viewport.size)
+                    } else {
+                        Ok(())
+                    };
+
+                    match recreated {
+                        Ok(()) => Ok(target),
+                        Err(error) => {
+                            target.destroy(device);
+
+                            Err(error)
+                        },
+                    }
+                },
+                None => Target::create(device, viewport),
+            };
+
+            match built {
+                Ok(target) => self.targets.push(target),
+                Err(error) => {
+                    log::error!("imgui window {:#x} is not drawn: {error}", viewport.id);
+                    self.failed.push((viewport.id, viewport.size));
+                },
+            }
+        }
+
+        for target in previous {
+            target.destroy(device);
+        }
 
         Ok(())
     }
 
     pub(crate) fn mark_stale(&mut self) {
-        self.stale = true;
+        for target in &mut self.targets {
+            target.is_stale = true;
+        }
     }
 
-    /// The caller waits for the device to be idle first.
-    pub(crate) fn destroy(self, device: &mut Device) {
+    pub(crate) fn release(&mut self, device: &Device) {
+        for target in self.targets.drain(..) {
+            target.destroy(device);
+        }
+
+        self.failed.clear();
+    }
+
+    pub(crate) fn targets(&self) -> impl Iterator<Item = (u32, &Swapchain)> {
+        self.targets.iter().map(|target| (target.id, &target.swapchain))
+    }
+}
+
+impl Target {
+    fn create(device: &Device, viewport: &SecondaryViewport) -> Result<Self, GpuError> {
+        let surface = device.create_surface(viewport.window, viewport.display)?;
+        let swapchain = device
+            .create_swapchain(surface, viewport.size, None)
+            .inspect_err(|_| device.destroy_surface(surface))?;
+
+        Ok(Self {
+            id: viewport.id,
+            swapchain,
+            surface,
+            requested: viewport.size,
+            is_stale: false,
+            keepalive: Arc::clone(&viewport.keepalive),
+        })
+    }
+
+    fn recreate(&mut self, device: &Device, size: [u32; 2]) -> Result<(), GpuError> {
+        let swapchain = device.create_swapchain(self.surface, size, Some(&self.swapchain))?;
+        device.destroy_swapchain(self.swapchain);
+        self.swapchain = swapchain;
+        self.requested = size;
+        self.is_stale = false;
+
+        Ok(())
+    }
+
+    fn destroy(self, device: &Device) {
         device.destroy_swapchain(self.swapchain);
         device.destroy_surface(self.surface);
         drop(self.keepalive);
     }
-}
-
-/// Brings `targets` in line with this frame's viewports, in the same order. Returns whether any
-/// swapchain changed, which invalidates a recording that acquires from them.
-///
-/// A window whose target cannot be built goes into `failed` and is left undrawn, without a retry,
-/// until its size changes.
-pub(crate) fn sync_targets(
-    device: &mut Device, targets: &mut Vec<ViewportTarget>, failed: &mut Vec<(u32, [u32; 2])>,
-    viewports: &[SecondaryViewport],
-) -> Result<bool, GpuError> {
-    failed.retain(|&(id, size)| {
-        viewports
-            .iter()
-            .any(|viewport| viewport.id == id && viewport.size == size)
-    });
-    let live = viewports
-        .iter()
-        .filter(|viewport| viewport.size[0] > 0 && viewport.size[1] > 0)
-        .filter(|viewport| !failed.contains(&(viewport.id, viewport.size)))
-        .collect::<Vec<_>>();
-    let changed = targets.len() != live.len()
-        || targets
-            .iter()
-            .zip(&live)
-            .any(|(target, viewport)| target.id != viewport.id || target.stale || target.requested != viewport.size);
-    if !changed {
-        return Ok(false);
-    }
-
-    device.wait_idle()?;
-
-    let mut previous = std::mem::take(targets);
-    for viewport in live {
-        let built = match previous.iter().position(|target| target.id == viewport.id) {
-            Some(index) => {
-                let mut target = previous.swap_remove(index);
-                let recreated = match target.stale || target.requested != viewport.size {
-                    true => target.recreate(device, viewport.size),
-                    false => Ok(()),
-                };
-                match recreated {
-                    Ok(()) => Ok(target),
-                    Err(error) => {
-                        target.destroy(device);
-                        Err(error)
-                    },
-                }
-            },
-            None => ViewportTarget::create(device, viewport),
-        };
-        match built {
-            Ok(target) => targets.push(target),
-            Err(error) => {
-                log::error!("imgui window {:#x} is not drawn: {error}", viewport.id);
-                failed.push((viewport.id, viewport.size));
-            },
-        }
-    }
-
-    for target in previous {
-        target.destroy(device);
-    }
-
-    Ok(true)
 }

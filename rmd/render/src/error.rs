@@ -1,6 +1,5 @@
 use ash::vk;
 
-const MAYBE: &str = "If you have a graphics card that supports Vulkan 1.2, create an issue on GitHub with your GPU (I might just add support for it)";
 const USUALLY_THE_SOLUTION: &str = "Install or update the graphics driver";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,17 +11,10 @@ pub enum GpuError {
     },
     MissingInstanceExtension(String),
     Vulkan(vk::Result),
+    Gir(gir::Error),
     NoSuitableDevice(Vec<RejectedDevice>),
     NoGraphicsQueue,
     UnsupportedWindow,
-    TooManyTextures {
-        requested: u32,
-        limit: u32,
-    },
-    TextureCapacityExceeded {
-        requested: u32,
-        capacity: u32,
-    },
     TextureUploadTooLarge,
     TextureLoad {
         path: String,
@@ -70,7 +62,7 @@ impl std::fmt::Display for GpuError {
             ),
             Self::InstanceTooOld { found } => write!(
                 f,
-                "the Vulkan runtime is version {}, but Vulkan 1.3 is required: {USUALLY_THE_SOLUTION}.\n{MAYBE}",
+                "the Vulkan runtime is version {}, but Vulkan 1.1 is required: {USUALLY_THE_SOLUTION}",
                 format_version(*found)
             ),
             Self::MissingInstanceExtension(name) => write!(
@@ -78,6 +70,7 @@ impl std::fmt::Display for GpuError {
                 "the Vulkan runtime lacks the {name} instance extension: {USUALLY_THE_SOLUTION}"
             ),
             Self::Vulkan(e) => write!(f, "vulkan error: {e}"),
+            Self::Gir(e) => write!(f, "gir error: {e}"),
             Self::NoSuitableDevice(rejected) => {
                 if rejected.is_empty() {
                     return write!(f, "no Vulkan devices were found");
@@ -92,16 +85,6 @@ impl std::fmt::Display for GpuError {
             },
             Self::NoGraphicsQueue => write!(f, "the selected device has no graphics and compute queue"),
             Self::UnsupportedWindow => write!(f, "unsupported window system"),
-            Self::TooManyTextures { requested, limit } => {
-                write!(
-                    f,
-                    "the scene needs {requested} bindless textures, but the device supports {limit}"
-                )
-            },
-            Self::TextureCapacityExceeded { requested, capacity } => write!(
-                f,
-                "the renderer was created for {capacity} DMI sheets, but this catalog contains {requested}"
-            ),
             Self::SpriteUploadTooLarge => write!(f, "sprite data is too large to upload"),
             Self::TextureUploadTooLarge => write!(f, "sprite texture data is too large to upload"),
             Self::TextureLoad { path, message } => write!(f, "could not decode texture '{path}': {message}"),
@@ -155,9 +138,7 @@ pub enum Shortfall {
     ExtensionQueryFailed(vk::Result),
     NoSwapchain,
     MissingFeature(&'static str),
-    MissingSubgroupOps,
     NoGraphicsComputeQueue,
-    NoBindlessTextures,
 }
 
 impl std::fmt::Display for Shortfall {
@@ -165,15 +146,13 @@ impl std::fmt::Display for Shortfall {
         match self {
             Self::ApiVersion { found } => write!(
                 f,
-                "supports Vulkan {}, but Vulkan 1.3 is required",
+                "supports Vulkan {}, but Vulkan 1.1 is required",
                 format_version(*found)
             ),
             Self::ExtensionQueryFailed(e) => write!(f, "its extensions could not be listed ({e})"),
             Self::NoSwapchain => write!(f, "it cannot present to a window (no swapchain support)"),
             Self::MissingFeature(name) => write!(f, "it lacks the {name} feature"),
-            Self::MissingSubgroupOps => write!(f, "it lacks basic and ballot subgroup operations in compute shaders"),
             Self::NoGraphicsComputeQueue => write!(f, "it has no queue that supports both graphics and compute"),
-            Self::NoBindlessTextures => write!(f, "it does not support bindless texture arrays"),
         }
     }
 }
@@ -199,7 +178,7 @@ impl std::fmt::Display for RejectedDevice {
     }
 }
 
-fn format_version(version: u32) -> String {
+pub(crate) fn format_version(version: u32) -> String {
     format!(
         "{}.{}.{}",
         vk::api_version_major(version),
@@ -213,6 +192,15 @@ impl From<vk::Result> for GpuError {
         match result {
             vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR => Self::OutOfDate,
             other => Self::Vulkan(other),
+        }
+    }
+}
+
+impl From<gir::Error> for GpuError {
+    fn from(error: gir::Error) -> Self {
+        match error {
+            gir::Error::OutOfDate => Self::OutOfDate,
+            other => Self::Gir(other),
         }
     }
 }
@@ -237,7 +225,7 @@ mod tests {
             RejectedDevice {
                 name: "Old GPU".into(),
                 shortfalls: vec![Shortfall::ApiVersion {
-                    found: vk::make_api_version(0, 1, 2, 198),
+                    found: vk::make_api_version(0, 1, 0, 198),
                 }],
             },
             RejectedDevice {
@@ -249,7 +237,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "no GPU supports what this application needs:\n\
-             - Old GPU: supports Vulkan 1.2.198, but Vulkan 1.3 is required\n\
+             - Old GPU: supports Vulkan 1.0.198, but Vulkan 1.1 is required\n\
              - Other GPU: it cannot present to a window (no swapchain support), it lacks the independentBlend feature"
         );
     }
@@ -257,9 +245,9 @@ mod tests {
     #[test]
     fn old_instance_version_is_formatted() {
         let error = GpuError::InstanceTooOld {
-            found: vk::make_api_version(0, 1, 1, 7),
+            found: vk::make_api_version(0, 1, 0, 7),
         };
 
-        assert!(error.to_string().contains("version 1.1.7,"));
+        assert!(error.to_string().contains("version 1.0.7,"));
     }
 }

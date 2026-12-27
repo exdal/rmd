@@ -10,7 +10,7 @@ struct VSOutput {
 
 [shader("vertex")]
 func vs_main(
-    u32 vertex_id : SV_VertexID
+    u32 vertex_id : SV_VulkanVertexID
 ) -> VSOutput {
     let uv = f32x2((vertex_id << 1) & 2, vertex_id & 2);
 

@@ -398,9 +398,7 @@ impl App {
             self.settings.ui_scale_override_percent,
         );
 
-        let mut renderer =
-            Renderer::new(device, size.width, size.height, self.session.textures.len()).map_err(renderer_error)?;
-        self.session.texture_capacity = Some(renderer.texture_capacity());
+        let mut renderer = Renderer::new(device, size.width, size.height).map_err(renderer_error)?;
         renderer.set_textures(&self.session.textures).map_err(renderer_error)?;
 
         self.uploaded_texture_revision = Some(self.session.texture_revision());

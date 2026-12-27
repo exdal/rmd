@@ -134,8 +134,8 @@ impl Session {
 
         let tile_size = self.options.tile_size.max(1) as f32;
         let center = |id: PrefabInstanceId, coord: Coord| {
-            cache.instances.sprite(id).map_or_else(
-                || [(coord.x as f32 - 0.5) * tile_size, (coord.y as f32 - 0.5) * tile_size],
+            cache.instances.sprite(id).map_or(
+                [(coord.x as f32 - 0.5) * tile_size, (coord.y as f32 - 0.5) * tile_size],
                 |sprite| [sprite.x + sprite.width * 0.5, sprite.y + sprite.height * 0.5],
             )
         };

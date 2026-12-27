@@ -3,7 +3,37 @@ import spec;
 import sprite_shared;
 
 [[vk::binding(0, 1)]]
-Sampler2D textures[];
+Sampler2D sheet_0;
+[[vk::binding(1, 1)]]
+Sampler2D sheet_1;
+[[vk::binding(2, 1)]]
+Sampler2D sheet_2;
+[[vk::binding(3, 1)]]
+Sampler2D sheet_3;
+[[vk::binding(4, 1)]]
+Sampler2D sheet_4;
+[[vk::binding(5, 1)]]
+Sampler2D sheet_5;
+[[vk::binding(6, 1)]]
+Sampler2D sheet_6;
+[[vk::binding(7, 1)]]
+Sampler2D sheet_7;
+[[vk::binding(8, 1)]]
+Sampler2D sheet_8;
+[[vk::binding(9, 1)]]
+Sampler2D sheet_9;
+[[vk::binding(10, 1)]]
+Sampler2D sheet_10;
+[[vk::binding(11, 1)]]
+Sampler2D sheet_11;
+[[vk::binding(12, 1)]]
+Sampler2D sheet_12;
+[[vk::binding(13, 1)]]
+Sampler2D sheet_13;
+[[vk::binding(14, 1)]]
+Sampler2D sheet_14;
+[[vk::binding(15, 1)]]
+Sampler2D sheet_15;
 
 [[vk::binding(1, 0)]]
 StructuredBuffer<Sprite> sprites;
@@ -11,11 +41,15 @@ StructuredBuffer<Sprite> sprites;
 [[vk::binding(2, 0)]]
 StructuredBuffer<u32> visible_sprite_indices;
 
+[[vk::binding(3, 0)]]
+StructuredBuffer<u32> area_colors;
+
 struct VSOutput {
     f32x4 position : SV_Position;
     f32x2 uv;
     f32x2 local;
     nointerpolation u32 sprite_id;
+    nointerpolation u32 sheet_slot;
     nointerpolation f32 focus_brightness;
     nointerpolation f32 placement_flash_strength;
 };
@@ -29,8 +63,8 @@ static const f32x2 CORNERS[4] = {
 
 [shader("vertex")]
 func vs_main(
-    u32 vertex_id : SV_VertexID,
-    u32 instance_id : SV_InstanceID,
+    u32 vertex_id : SV_VulkanVertexID,
+    u32 instance_id : SV_VulkanInstanceID,
     uniform f32x2 center,
     uniform f32x2 viewport,
     uniform f32 zoom,
@@ -39,15 +73,8 @@ func vs_main(
     uniform u32x2 placement_flash_owner,
     uniform f32 placement_flash_strength
 ) -> VSOutput {
-    let slot = instance_id + base;
-    var sprite_index = slot;
-    if (SPRITE_INDIRECT) {
-        u32 capacity;
-        u32 stride;
-        visible_sprite_indices.GetDimensions(capacity, stride);
-        sprite_index = visible_sprite_indices[SPRITE_LIST * (capacity / SPRITE_LIST_COUNT) + slot];
-    }
-
+    let visible = visible_sprite_indices[instance_id + base];
+    let sprite_index = visible & VISIBLE_INDEX_MASK;
     let sprite = sprites[sprite_index];
     let corner = CORNERS[vertex_id & 3];
     let position_size = sprite.position_size();
@@ -70,6 +97,7 @@ func vs_main(
     let hidden = (is_area_outline && (focus_active ? !inside_focus : !SHOW_AREA_OUTLINES)) ||
         (is_area && !is_area_outline && !SHOW_AREAS);
     output.sprite_id = hidden ? 0 : sprite_index + 1;
+    output.sheet_slot = visible >> VISIBLE_SLOT_SHIFT;
     output.focus_brightness = focus_active && !inside_focus ? 0.33 : 1.0;
     output.placement_flash_strength = all(sprite.owner == placement_flash_owner)
         ? saturate(placement_flash_strength)
@@ -88,41 +116,61 @@ func apply_focus_brightness(f32x4 color, f32 brightness) -> f32x4 {
     return f32x4(color.rgb * brightness, color.a);
 }
 
+func sample_sheet(Sampler2D sheet, f32x2 position) -> f32x4 {
+    u32 width;
+    u32 height;
+    sheet.GetDimensions(width, height);
+
+    return sheet.SampleLevel(position / f32x2(width, height), 0.0);
+}
+
+func sample_slot(u32 slot, f32x2 position) -> f32x4 {
+    switch (slot) {
+    case 0:
+        return sample_sheet(sheet_0, position);
+    case 1:
+        return sample_sheet(sheet_1, position);
+    case 2:
+        return sample_sheet(sheet_2, position);
+    case 3:
+        return sample_sheet(sheet_3, position);
+    case 4:
+        return sample_sheet(sheet_4, position);
+    case 5:
+        return sample_sheet(sheet_5, position);
+    case 6:
+        return sample_sheet(sheet_6, position);
+    case 7:
+        return sample_sheet(sheet_7, position);
+    case 8:
+        return sample_sheet(sheet_8, position);
+    case 9:
+        return sample_sheet(sheet_9, position);
+    case 10:
+        return sample_sheet(sheet_10, position);
+    case 11:
+        return sample_sheet(sheet_11, position);
+    case 12:
+        return sample_sheet(sheet_12, position);
+    case 13:
+        return sample_sheet(sheet_13, position);
+    case 14:
+        return sample_sheet(sheet_14, position);
+    default:
+        return sample_sheet(sheet_15, position);
+    }
+}
+
 // gamma returns raw texel values so blending matches byond
 func sample_sprite_I_FUCKING_HATE_BYOND(VSOutput input, bool gamma) -> f32x4 {
     if (input.sprite_id == 0) {
         discard;
     }
 
-    let sprite = sprites[input.sprite_id - 1];
-    let flags = sprite.flags();
-    let color = sprite.color();
+    let color = sprites[input.sprite_id - 1].color();
     let brightness = gamma ? linear_to_srgb(f32x3(input.focus_brightness)).x : input.focus_brightness;
-    if ((flags & SPRITE_AREA_EDGE_MASK) != 0) {
-        let pixel = fwidth(input.local);
-        let on_outline =
-            ((flags & SPRITE_AREA_EDGE_NORTH) != 0 && input.local.y >= 1.0 - pixel.y) ||
-            ((flags & SPRITE_AREA_EDGE_EAST) != 0 && input.local.x >= 1.0 - pixel.x) ||
-            ((flags & SPRITE_AREA_EDGE_SOUTH) != 0 && input.local.y <= pixel.y) ||
-            ((flags & SPRITE_AREA_EDGE_WEST) != 0 && input.local.x <= pixel.x);
-        if (!on_outline) {
-            discard;
-        }
 
-        let outline_color = SHOW_AREAS ? f32x4(1.0) : color;
-
-        return apply_focus_brightness(
-            apply_placement_flash(outline_color, input.placement_flash_strength),
-            brightness
-        );
-    }
-
-    let texture_index = NonUniformResourceIndex(sprite.texture());
-    u32 texture_width;
-    u32 texture_height;
-    textures[texture_index].GetDimensions(texture_width, texture_height);
-    let uv = input.uv / f32x2(texture_width, texture_height);
-    var texel = textures[texture_index].Sample(uv);
+    var texel = sample_slot(input.sheet_slot, input.uv);
     if (gamma) {
         texel.rgb = linear_to_srgb(texel.rgb);
     }
@@ -136,6 +184,27 @@ func sample_sprite_I_FUCKING_HATE_BYOND(VSOutput input, bool gamma) -> f32x4 {
     return apply_focus_brightness(
         apply_placement_flash(shaded, input.placement_flash_strength),
         brightness
+    );
+}
+
+func area_outline(VSOutput input) -> f32x4 {
+    let sprite = sprites[input.sprite_id - 1];
+    let flags = sprite.flags();
+    let pixel = fwidth(input.local);
+    let on_outline =
+        ((flags & SPRITE_AREA_EDGE_NORTH) != 0 && input.local.y >= 1.0 - pixel.y) ||
+        ((flags & SPRITE_AREA_EDGE_EAST) != 0 && input.local.x >= 1.0 - pixel.x) ||
+        ((flags & SPRITE_AREA_EDGE_SOUTH) != 0 && input.local.y <= pixel.y) ||
+        ((flags & SPRITE_AREA_EDGE_WEST) != 0 && input.local.x <= pixel.x);
+    if (!on_outline) {
+        discard;
+    }
+
+    let color = SHOW_AREAS ? f32x4(1.0) : unpack_unorm4x8(area_colors[sprite.area_icon()]);
+
+    return apply_focus_brightness(
+        apply_placement_flash(color, input.placement_flash_strength),
+        input.focus_brightness
     );
 }
 
@@ -163,7 +232,7 @@ func fs_main(VSOutput input) -> f32x4 {
     }
 
     if ((flags & SPRITE_AREA_EDGE_MASK) != 0) {
-        return sample_sprite_I_FUCKING_HATE_BYOND(input, false);
+        return area_outline(input);
     }
 
     return to_linear(sample_sprite_I_FUCKING_HATE_BYOND(input, true));
@@ -174,8 +243,7 @@ struct SceneOutput {
     f32x4 emissive : SV_Target1;
 };
 
-[shader("fragment")]
-func fs_scene(VSOutput input) -> SceneOutput {
+func scene(VSOutput input) -> SceneOutput {
     if (input.sprite_id == 0) {
         discard;
     }
@@ -202,27 +270,30 @@ func fs_scene(VSOutput input) -> SceneOutput {
 }
 
 [shader("fragment")]
-func fs_visibility(VSOutput input) -> u32 {
-    if (input.sprite_id == 0) {
-        discard;
-    }
+func fs_scene(VSOutput input) -> SceneOutput {
+    return scene(input);
+}
 
+struct VisibilityOutput {
+    f32x4 color : SV_Target0;
+    f32x4 emissive : SV_Target1;
+    f32x4 visibility : SV_Target2;
+};
+
+[shader("fragment")]
+func fs_visibility(VSOutput input) -> VisibilityOutput {
+    let drawn = scene(input);
     let sprite = sprites[input.sprite_id - 1];
-    if (NODE_MODE && sprite.node_pickable == 0) {
-        discard;
-    }
-    let flags = sprite.flags();
-    if ((flags & (SPRITE_AREA_EDGE_MASK | SPRITE_FLAG_EMISSIVE_MASK | SPRITE_FLAG_EMISSIVE_BLOCKER |
-                  SPRITE_FLAG_OVERLAY_LIGHT | SPRITE_FLAG_OVERLAY_LIGHT_SUBTRACT | SPRITE_FLAG_CLICK_THROUGH)) != 0) {
-        discard;
-    }
+    let is_pickable =
+        (sprite.flags() & (SPRITE_FLAG_EMISSIVE_MASK | SPRITE_FLAG_EMISSIVE_BLOCKER | SPRITE_FLAG_CLICK_THROUGH)) == 0 &&
+        (!NODE_MODE || sprite.node_pickable != 0);
 
-    let color = sample_sprite_I_FUCKING_HATE_BYOND(input, false);
-    if (color.a <= 0.0) {
-        discard;
-    }
+    VisibilityOutput output;
+    output.color = drawn.color;
+    output.emissive = drawn.emissive;
+    output.visibility = is_pickable ? pack_visibility(input.sprite_id) : f32x4(0.0);
 
-    return input.sprite_id;
+    return output;
 }
 
 [shader("fragment")]

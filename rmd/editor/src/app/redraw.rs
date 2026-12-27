@@ -63,13 +63,13 @@ impl App {
         sync_fonts_and_style(settings, imgui, ui_font, scaled_style, themes, window);
 
         platform.prepare_frame(imgui, window)?;
-        let frame = imgui.try_begin_frame()?;
+        let imgui_frame = imgui.try_begin_frame()?;
         let load = loader.view().or_else(|| session.bake_view());
-        let output = ui.draw(frame.ui(), session, settings, themes, load.as_ref())?;
+        let output = ui.draw(imgui_frame.ui(), session, settings, themes, load.as_ref())?;
         if let Some(preset) = output.keybind_preset {
             apply_keybind_preset(settings, settings_ready, deferred_job, loader, preset);
         }
-        platform.prepare_render(frame.ui(), window)?;
+        platform.prepare_render(imgui_frame.ui(), window)?;
         let (drawn, map_views, picking) = collect_map_views(session, &output);
         let mut demand = output.demand;
         if map_views.iter().any(|view| view.is_animated()) {
@@ -77,22 +77,24 @@ impl App {
         }
 
         let scene = session.frame(&map_views, picking);
-        let pending = frame.try_render(consumer)?;
+        let pending = imgui_frame.try_render(consumer)?;
         window.pre_present_notify();
-        let picked = renderer.draw_imgui(&scene, pending, |reconciled| {
-            if !platform.viewports_enabled() {
-                return Vec::new();
+        let picked = {
+            let mut synced_frame = renderer.sync_imgui_textures(pending)?;
+            let mut secondary = Vec::new();
+            if platform.viewports_enabled() {
+                let (collected, faults) = platform
+                    .with_event_loop(event_loop, |_| viewports::collect(&mut synced_frame))
+                    .into_parts();
+                for fault in faults {
+                    log::error!("{fault}");
+                }
+
+                secondary = collected.unwrap_or_default();
             }
 
-            let (collected, faults) = platform
-                .with_event_loop(event_loop, |_| viewports::collect(reconciled))
-                .into_parts();
-            for fault in faults {
-                log::error!("{fault}");
-            }
-
-            collected.unwrap_or_default()
-        })?;
+            renderer.draw(&scene, synced_frame.draw_data(), secondary)?
+        };
         settle_appearing_windows(imgui, pacer, Instant::now());
         if let Some(pending) = pending_screenshot.take() {
             take_screenshot(renderer, session, &scene, &drawn, pending, clipboard);
