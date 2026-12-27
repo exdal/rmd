@@ -1,5 +1,4 @@
 mod adapter;
-mod bindless;
 mod buffer;
 mod instance;
 mod logical;
@@ -20,13 +19,7 @@ use self::{
     instance::Instance,
     logical::LogicalDevice,
 };
-pub(crate) use self::{
-    bindless::BindlessTable,
-    buffer::upload_frame,
-    pipeline::Stage,
-    swapchain::Swapchain,
-    texture::{Texture, TextureUpload},
-};
+pub(crate) use self::{buffer::upload_frame, pipeline::Stage, swapchain::Swapchain, texture::TextureUpload};
 use crate::error::GpuError;
 
 pub(crate) const FRAMES_IN_FLIGHT: u32 = 2;
@@ -121,23 +114,6 @@ impl Device {
         gir::Allocator::persistent(&self.gir.driver).free_image(image);
     }
 
-    pub(crate) fn create_texture(
-        &self, extent: vk::Extent2D, format: gir::Format, name: &str,
-    ) -> Result<Texture, GpuError> {
-        Texture::new(
-            &self.vulkan.logical,
-            &self.gir.context,
-            &self.gir.driver,
-            extent,
-            format,
-            name,
-        )
-    }
-
-    pub(crate) fn destroy_texture(&self, texture: Texture) {
-        texture.destroy(&self.vulkan.logical, &self.gir.driver);
-    }
-
     pub(crate) fn create_sampler(&self, filter: vk::Filter) -> Result<vk::Sampler, GpuError> {
         texture::create_sampler(&self.vulkan.logical, filter)
     }
@@ -146,26 +122,12 @@ impl Device {
         unsafe { self.vulkan.logical.destroy_sampler(sampler, None) };
     }
 
-    pub(crate) fn create_pipeline(
-        &self, name: &str, stages: &[Stage], bindless: Option<&BindlessTable>,
-    ) -> Result<gir::PipelineId, GpuError> {
-        pipeline::create(&self.gir.driver, name, stages, bindless.map(BindlessTable::set))
+    pub(crate) fn create_pipeline(&self, name: &str, stages: &[Stage]) -> Result<gir::PipelineId, GpuError> {
+        pipeline::create(&self.gir.driver, name, stages)
     }
 
     pub(crate) fn destroy_pipeline(&self, pipeline: gir::PipelineId) {
         unsafe { self.gir.driver.destroy_pipeline(pipeline) };
-    }
-
-    pub(crate) fn create_bindless_table(&self, count: u32) -> Result<BindlessTable, GpuError> {
-        BindlessTable::new(&self.vulkan.logical, count, self.limits.is_update_after_bind)
-    }
-
-    pub(crate) fn destroy_bindless_table(&self, table: BindlessTable) {
-        table.destroy(&self.vulkan.logical);
-    }
-
-    pub(crate) fn write_bindless_table(&self, table: &BindlessTable, infos: &[vk::DescriptorImageInfo]) {
-        table.write(&self.vulkan.logical, infos);
     }
 
     pub(crate) fn create_buffer(
@@ -280,7 +242,7 @@ impl Gir {
             compute: None,
             transfer: None,
             features,
-            execution_model: rendering | gir::ExecutionModel::DESCRIPTOR_SETS | gir::ExecutionModel::BINDLESS,
+            execution_model: rendering | gir::ExecutionModel::DESCRIPTOR_SETS,
             frames_in_flight: FRAMES_IN_FLIGHT,
         };
         let context = unsafe { VulkanContext::new(&info) }?;

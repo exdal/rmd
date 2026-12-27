@@ -1,12 +1,19 @@
+use std::ops::Range;
+
 use super::{
-    common::{SPRITE_LIST_AREA_OUTLINE, SPRITE_LIST_OVERLAY_LIGHT, SPRITE_LIST_SCENE, SPRITE_LISTS, owner_words},
+    batch::{Batch, BatchSprite, Batcher, OverlapBins},
+    common::{
+        SPRITE_LIST_AREA_OUTLINE, SPRITE_LIST_OVERLAY_LIGHT, SPRITE_LIST_SCENE, SPRITE_LISTS, is_whole, owner_words,
+    },
     scene::CameraPush,
     sprites::VisibleRange,
 };
-use crate::{AREA_EDGES_ALL, Frame, MapViewFrame, SpriteInstance, SpriteLighting};
+use crate::{AREA_EDGES_ALL, Frame, IDENTITY_TRANSFORM, MapViewFrame, SpriteInstance, SpriteLighting};
 
 const LISTS: usize = SPRITE_LISTS as usize;
 // size and transform reach the gpu as halves, within 2^-11 of these, so the bounds grow to cover that
+// whole numbers up to this one are exact
+const HALF_EXACT: f32 = 2048.0;
 const HALF_SLACK: f32 = 1.0 / 256.0;
 const SLACK_PIXELS: f32 = 1.0 / 16.0;
 
@@ -60,7 +67,7 @@ impl CullView {
     }
 }
 
-fn is_area_outline(sprite: &SpriteInstance) -> bool {
+pub(super) fn is_area_outline(sprite: &SpriteInstance) -> bool {
     sprite.is_area && sprite.area_edges & AREA_EDGES_ALL != 0
 }
 
@@ -75,7 +82,25 @@ fn sprite_list(sprite: &SpriteInstance) -> u32 {
     }
 }
 
-fn intersects(sprite: &SpriteInstance, view_min: [f32; 2], view_max: [f32; 2]) -> bool {
+// without the slack when the gpu places the sprite exactly, so neighbours on the tile grid stay apart
+fn tight_bounds(sprite: &SpriteInstance) -> ([f32; 2], [f32; 2]) {
+    let is_size = |value: f32| is_whole(value) && (0.0..=HALF_EXACT).contains(&value);
+    let is_exact = sprite.transform == IDENTITY_TRANSFORM
+        && is_whole(sprite.x)
+        && is_whole(sprite.y)
+        && is_size(sprite.width)
+        && is_size(sprite.height);
+    if is_exact {
+        return (
+            [sprite.x, sprite.y],
+            [sprite.x + sprite.width, sprite.y + sprite.height],
+        );
+    }
+
+    bounds(sprite)
+}
+
+fn bounds(sprite: &SpriteInstance) -> ([f32; 2], [f32; 2]) {
     let half = [sprite.width * 0.5, sprite.height * 0.5];
     let centre = [sprite.x + half[0], sprite.y + half[1]];
     let [a, b, d, e] = sprite.transform.map(f32::abs);
@@ -84,25 +109,22 @@ fn intersects(sprite: &SpriteInstance, view_min: [f32; 2], view_max: [f32; 2]) -
         (d * half[0] + e * half[1]) * (1.0 + HALF_SLACK) + SLACK_PIXELS,
     ];
 
-    !(centre[0] + extent[0] < view_min[0]
-        || centre[0] - extent[0] > view_max[0]
-        || centre[1] + extent[1] < view_min[1]
-        || centre[1] - extent[1] > view_max[1])
+    (
+        [centre[0] - extent[0], centre[1] - extent[1]],
+        [centre[0] + extent[0], centre[1] + extent[1]],
+    )
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Segment {
-    pub(super) offset: u32,
-    pub(super) count: u32,
-}
-
-// indices go list by list, underlays before the active level, in draw order within a segment
+// batches go list by list, underlays before the active level
 #[derive(Debug, Default)]
 pub(super) struct CulledSprites {
-    pub(super) indices: Vec<u32>,
-    segments: [[Segment; 2]; LISTS],
-    // per list, underlays then active, kept so a frame allocates nothing
-    buckets: [Vec<u32>; 2 * LISTS],
+    // a sprite's index and its slot in the batch
+    pub(super) visible: Vec<u32>,
+    batches: Vec<Batch>,
+    segments: [[Range<usize>; 2]; LISTS],
+    // the sprites of each list, underlays then active, kept so a frame allocates nothing
+    buckets: [Vec<BatchSprite>; 2 * LISTS],
+    batcher: Batcher,
 }
 
 impl CulledSprites {
@@ -111,36 +133,47 @@ impl CulledSprites {
     ) {
         self.buckets.iter_mut().for_each(Vec::clear);
         let (view_min, view_max) = view.bounds();
+        let bins = OverlapBins::new(view_min, view_max);
         let start = (visible.base as usize).min(sprites.len());
         let end = start.saturating_add(visible.count as usize).min(sprites.len());
         let first = sprite_base.saturating_add(visible.base);
 
         for (relative, sprite) in (0u32..).zip(&sprites[start..end]) {
-            // the upload moves hidden sprites off the map, which is all the gpu cull saw of them
-            if sprite.hidden || view.hides(sprite) || !intersects(sprite, view_min, view_max) {
+            if sprite.hidden || view.hides(sprite) {
                 continue;
             }
 
+            let (min, max) = bounds(sprite);
+            if (0..2).any(|axis| max[axis] < view_min[axis] || min[axis] > view_max[axis]) {
+                continue;
+            }
+
+            let (min, max) = tight_bounds(sprite);
             let is_active = relative >= visible.underlay_count;
-            let bucket = sprite_list(sprite) as usize * 2 + usize::from(is_active);
-            self.buckets[bucket].push(first + relative);
+            let list = sprite_list(sprite);
+            // an outline is one flat color
+            let sheet = (list != SPRITE_LIST_AREA_OUTLINE).then_some(sprite.texture.index);
+            self.buckets[list as usize * 2 + usize::from(is_active)].push(BatchSprite {
+                index: first + relative,
+                sheet,
+                span: bins.span(min, max),
+            });
         }
 
-        self.indices.clear();
+        self.visible.clear();
+        self.batches.clear();
         for (list, segments) in self.segments.iter_mut().enumerate() {
             for (is_active, segment) in segments.iter_mut().enumerate() {
                 let bucket = &self.buckets[list * 2 + is_active];
-                *segment = Segment {
-                    offset: self.indices.len() as u32,
-                    count: bucket.len() as u32,
-                };
-                self.indices.extend_from_slice(bucket);
+                let start = self.batches.len();
+                self.batcher.push(&bins, bucket, &mut self.visible, &mut self.batches);
+                *segment = start..self.batches.len();
             }
         }
     }
 
-    pub(super) fn segment(&self, list: u32, is_active: bool) -> Segment {
-        self.segments[list as usize][usize::from(is_active)]
+    pub(super) fn batches(&self, list: u32, is_active: bool) -> &[Batch] {
+        &self.batches[self.segments[list as usize][usize::from(is_active)].clone()]
     }
 }
 
@@ -149,7 +182,7 @@ mod tests {
     use prefab::PrefabInstanceId;
 
     use super::*;
-    use crate::{AREA_EDGE_NORTH, map::fixtures::sprite};
+    use crate::{AREA_EDGE_NORTH, SpriteTexture, map::fixtures::sprite};
 
     const VIEW: CullView = CullView {
         center: [0.0, 0.0],
@@ -185,10 +218,19 @@ mod tests {
         culled
     }
 
-    fn active(culled: &CulledSprites, list: u32) -> &[u32] {
-        let segment = culled.segment(list, true);
+    // these sprites share one sheet, so each segment is one batch and its slots are zero
+    fn segment(culled: &CulledSprites, list: u32, is_active: bool) -> (u32, u32) {
+        match culled.batches(list, is_active) {
+            [] => (0, 0),
+            [batch] => (batch.offset, batch.count),
+            batches => panic!("{} batches", batches.len()),
+        }
+    }
 
-        &culled.indices[segment.offset as usize..][..segment.count as usize]
+    fn active(culled: &CulledSprites, list: u32) -> &[u32] {
+        let (offset, count) = segment(culled, list, true);
+
+        &culled.visible[offset as usize..][..count as usize]
     }
 
     fn scene(culled: &CulledSprites) -> &[u32] {
@@ -390,14 +432,13 @@ mod tests {
             &VIEW,
         );
 
-        assert_eq!(culled.indices, [1000, 1003, 1005, 1006, 1001, 1004, 1007]);
-        let segment = |offset, count| Segment { offset, count };
-        assert_eq!(culled.segment(SPRITE_LIST_SCENE, false), segment(0, 2));
-        assert_eq!(culled.segment(SPRITE_LIST_SCENE, true), segment(2, 2));
-        assert_eq!(culled.segment(SPRITE_LIST_OVERLAY_LIGHT, false), segment(4, 1));
-        assert_eq!(culled.segment(SPRITE_LIST_OVERLAY_LIGHT, true), segment(5, 2));
-        assert_eq!(culled.segment(SPRITE_LIST_AREA_OUTLINE, false), segment(7, 0));
-        assert_eq!(culled.segment(SPRITE_LIST_AREA_OUTLINE, true), segment(7, 0));
+        assert_eq!(culled.visible, [1000, 1003, 1005, 1006, 1001, 1004, 1007]);
+        assert_eq!(segment(&culled, SPRITE_LIST_SCENE, false), (0, 2));
+        assert_eq!(segment(&culled, SPRITE_LIST_SCENE, true), (2, 2));
+        assert_eq!(segment(&culled, SPRITE_LIST_OVERLAY_LIGHT, false), (4, 1));
+        assert_eq!(segment(&culled, SPRITE_LIST_OVERLAY_LIGHT, true), (5, 2));
+        assert!(culled.batches(SPRITE_LIST_AREA_OUTLINE, false).is_empty());
+        assert!(culled.batches(SPRITE_LIST_AREA_OUTLINE, true).is_empty());
     }
 
     #[test]
@@ -415,12 +456,9 @@ mod tests {
             &VIEW,
         );
 
-        assert_eq!(culled.indices, [66, 67, 68]);
-        assert_eq!(
-            culled.segment(SPRITE_LIST_SCENE, false),
-            Segment { offset: 0, count: 1 }
-        );
-        assert_eq!(culled.segment(SPRITE_LIST_SCENE, true), Segment { offset: 1, count: 2 });
+        assert_eq!(culled.visible, [66, 67, 68]);
+        assert_eq!(segment(&culled, SPRITE_LIST_SCENE, false), (0, 1));
+        assert_eq!(segment(&culled, SPRITE_LIST_SCENE, true), (1, 2));
 
         // a range past the end of the list, as from stale level ranges, stops at the end
         culled.cull(
@@ -433,7 +471,30 @@ mod tests {
             },
             &VIEW,
         );
-        assert_eq!(culled.indices, [68, 69]);
+        assert_eq!(culled.visible, [68, 69]);
+    }
+
+    #[test]
+    fn outlines_sample_nothing_so_their_sheets_never_split_them() {
+        let textured = |index: u32, sprite: SpriteInstance| SpriteInstance {
+            texture: SpriteTexture {
+                index,
+                ..sprite.texture
+            },
+            ..sprite
+        };
+        let sprites = (0..20)
+            .flat_map(|index| {
+                [
+                    textured(index, area(7, AREA_EDGE_NORTH)),
+                    textured(index, tile(0.0, 0.0)),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let culled = cull(&sprites, everything(sprites.len()), &VIEW);
+
+        assert_eq!(culled.batches(SPRITE_LIST_SCENE, true).len(), 2);
+        assert_eq!(outlines(&culled).len(), 20);
     }
 
     #[test]
@@ -441,10 +502,10 @@ mod tests {
         let mut culled = cull(&[tile(0.0, 0.0)], everything(1), &VIEW);
         culled.cull(&[], 0, VisibleRange::default(), &VIEW);
 
-        assert!(culled.indices.is_empty());
+        assert!(culled.visible.is_empty());
         for list in [SPRITE_LIST_SCENE, SPRITE_LIST_OVERLAY_LIGHT, SPRITE_LIST_AREA_OUTLINE] {
             for is_active in [false, true] {
-                assert_eq!(culled.segment(list, is_active), Segment::default());
+                assert!(culled.batches(list, is_active).is_empty());
             }
         }
     }

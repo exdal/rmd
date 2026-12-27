@@ -10,6 +10,7 @@ use super::{
 use crate::{
     CapturedImage, Frame, GpuError, LightingFrame,
     device::{Device, check_record_errors, upload_frame},
+    sheets::SheetCache,
 };
 
 const CAPTURE_CHUNK_SIZE: u32 = 1024;
@@ -26,6 +27,7 @@ struct CaptureChunk {
 
 struct Capture<'a> {
     frame: &'a Frame<'a>,
+    sheets: &'a SheetCache,
     view: usize,
     after: &'a [gir::SyncPoint],
     sprite_base: u32,
@@ -37,9 +39,10 @@ struct Capture<'a> {
 }
 
 impl MapPass {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn capture(
-        &self, device: &Device, after: &[gir::SyncPoint], frame: &Frame<'_>, view: usize, origin: [u32; 2],
-        size: [u32; 2],
+        &self, device: &Device, sheets: &SheetCache, after: &[gir::SyncPoint], frame: &Frame<'_>, view: usize,
+        origin: [u32; 2], size: [u32; 2],
     ) -> Result<CapturedImage, GpuError> {
         let [width, height] = size;
         let rgba_len = (width as usize)
@@ -74,6 +77,7 @@ impl MapPass {
             .min(width.max(height));
         let capture = Capture {
             frame,
+            sheets,
             view,
             after,
             sprite_base,
@@ -147,6 +151,7 @@ impl MapPass {
                     Access::COMPUTE_READ | Access::VERTEX_READ | Access::FRAGMENT_READ,
                 );
                 module.set_name(sprites, "capture sprites");
+                let area_colors = self.area_colors.import(&mut module);
                 let lights = capture.lighting.as_ref().map(|(lighting, base)| {
                     let tiles = module.import_buffer(
                         &self.lights.buffer(),
@@ -159,7 +164,7 @@ impl MapPass {
                         push: LightingPush::new(&camera, lighting, *base),
                     }
                 });
-                let visible = upload_frame(&mut module, BufferUsage::STORAGE, &culled.indices)?;
+                let visible = upload_frame(&mut module, BufferUsage::STORAGE, &culled.visible)?;
                 module.set_name(visible, &format!("{name} visible sprite indices"));
 
                 let scene = scene::record(
@@ -172,12 +177,15 @@ impl MapPass {
                         sprites,
                         visible,
                         culled: &culled,
+                        sheets: capture.sheets,
+                        area_colors,
                         show_areas: frame.show_areas,
                         show_area_outlines: frame.show_area_outlines,
                         draws_area_outlines: frame.show_area_outlines,
-                        blur_underlays: frame.underlay_depth > 0,
                         blur_sampler: self.blur_sampler,
                         lights,
+                        visibility: None,
+                        node_mode: false,
                     },
                 );
 

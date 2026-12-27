@@ -74,10 +74,9 @@ fn shader(out: &mut String, stem: &str, json: &Value) {
         let set = slot["space"].as_u64().unwrap_or(0);
         let mut ty = &parameter["type"];
         let mut count = 1;
-        let mut is_variable_count = false;
         if ty["kind"] == "array" {
             count = ty["elementCount"].as_u64().expect("array length");
-            is_variable_count = count == 0;
+            assert_ne!(count, 0, "{stem}: '{parameter_name}' is an unsized descriptor array");
             ty = &ty["elementType"];
         }
 
@@ -85,7 +84,7 @@ fn shader(out: &mut String, stem: &str, json: &Value) {
         writeln!(
             bindings,
             "        gir::DescriptorBinding {{ set: {set}, binding: {index}, descriptor_type: \
-             gir::DescriptorType::{descriptor_type}, count: {count}, is_variable_count: {is_variable_count}, \
+             gir::DescriptorType::{descriptor_type}, count: {count}, is_variable_count: false, \
              stages: gir::ShaderStage::{stage}, usage: gir::DescriptorUsage::{usage}, access: gir::Access::NONE }},"
         )
         .unwrap();

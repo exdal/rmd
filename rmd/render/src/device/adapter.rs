@@ -1,7 +1,7 @@
-use ash::{ext, khr, vk};
+use ash::{khr, vk};
 
 use super::instance::{Instance, MINIMUM_API, has_extension};
-use crate::error::{GpuError, RejectedDevice, Shortfall};
+use crate::error::{GpuError, RejectedDevice, Shortfall, format_version};
 
 #[derive(Debug, Clone)]
 pub struct AdapterInfo {
@@ -11,10 +11,7 @@ pub struct AdapterInfo {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
-    pub(crate) max_bindless_textures: u32,
-    pub(crate) max_compute_work_group_count_x: u32,
     pub(crate) max_image_dimension_2d: u32,
-    pub(crate) is_update_after_bind: bool,
 }
 
 pub(super) struct Adapter {
@@ -58,12 +55,11 @@ impl Adapter {
             .next()
             .ok_or(GpuError::NoSuitableDevice(rejected))?;
         log::info!(
-            "gpu: {} ({:?}, driver {:#x}), {} bindless textures, update after bind: {}",
+            "gpu: {} ({:?}, driver {:#x}), Vulkan {}",
             adapter.info.name,
             properties.device_type,
             properties.driver_version,
-            adapter.limits.max_bindless_textures,
-            adapter.limits.is_update_after_bind,
+            format_version(adapter.api_version),
         );
 
         let memory = unsafe { instance.get_physical_device_memory_properties(adapter.handle) };
@@ -95,7 +91,7 @@ impl Adapter {
     fn inspect(
         instance: &Instance, handle: vk::PhysicalDevice, properties: &vk::PhysicalDeviceProperties,
     ) -> Result<Self, Vec<Shortfall>> {
-        // the feature and property queries below are core since Vulkan 1.1
+        // the property query below is core since Vulkan 1.1
         if properties.api_version < MINIMUM_API {
             return Err(vec![Shortfall::ApiVersion {
                 found: properties.api_version,
@@ -118,39 +114,16 @@ impl Adapter {
             },
         };
 
-        // both are core since Vulkan 1.2, without them their structs stay zeroed
-        let is_vulkan_1_2 = properties.api_version >= vk::API_VERSION_1_2;
-        let has_descriptor_indexing = is_vulkan_1_2 || has_extension(&extensions, ext::descriptor_indexing::NAME);
-        let has_driver_properties = is_vulkan_1_2 || has_extension(&extensions, khr::driver_properties::NAME);
-
-        let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default();
-        let mut features = vk::PhysicalDeviceFeatures2::default();
-        if has_descriptor_indexing {
-            features = features.push_next(&mut indexing);
-        }
-
-        unsafe { instance.get_physical_device_features2(handle, &mut features) };
-        if features.features.independent_blend == vk::FALSE {
+        let features = unsafe { instance.get_physical_device_features(handle) };
+        if features.independent_blend == vk::FALSE {
             shortfalls.push(Shortfall::MissingFeature("independentBlend"));
         }
 
-        if indexing.runtime_descriptor_array == vk::FALSE {
-            shortfalls.push(Shortfall::MissingFeature("runtimeDescriptorArray"));
-        }
-
-        if indexing.shader_sampled_image_array_non_uniform_indexing == vk::FALSE {
-            shortfalls.push(Shortfall::MissingFeature("shaderSampledImageArrayNonUniformIndexing"));
-        }
-
-        let is_update_after_bind = indexing.descriptor_binding_sampled_image_update_after_bind == vk::TRUE;
-
-        let mut indexing_properties = vk::PhysicalDeviceDescriptorIndexingProperties::default();
+        // core since Vulkan 1.2, without it the struct stays zeroed
+        let has_driver_properties =
+            properties.api_version >= vk::API_VERSION_1_2 || has_extension(&extensions, khr::driver_properties::NAME);
         let mut driver_properties = vk::PhysicalDeviceDriverProperties::default();
         let mut properties2 = vk::PhysicalDeviceProperties2::default();
-        if has_descriptor_indexing {
-            properties2 = properties2.push_next(&mut indexing_properties);
-        }
-
         if has_driver_properties {
             properties2 = properties2.push_next(&mut driver_properties);
         }
@@ -170,25 +143,18 @@ impl Adapter {
             shortfalls.push(Shortfall::NoGraphicsComputeQueue);
         }
 
-        let limits = properties.limits;
-        let max_bindless_textures = bindless_texture_limit(&limits, &indexing_properties, is_update_after_bind);
-        if max_bindless_textures == 0 {
-            shortfalls.push(Shortfall::NoBindlessTextures);
-        }
-
         let Some(graphics_family) = graphics_family.filter(|_| shortfalls.is_empty()) else {
             return Err(shortfalls);
         };
+
+        let limits = properties.limits;
 
         Ok(Self {
             handle,
             api_version: properties.api_version,
             graphics_family,
             limits: Limits {
-                max_bindless_textures,
-                max_compute_work_group_count_x: limits.max_compute_work_group_count[0],
                 max_image_dimension_2d: limits.max_image_dimension2_d,
-                is_update_after_bind,
             },
             info: AdapterInfo {
                 name: device_name(properties),
@@ -196,27 +162,6 @@ impl Adapter {
             },
         })
     }
-}
-
-fn bindless_texture_limit(
-    limits: &vk::PhysicalDeviceLimits, indexing: &vk::PhysicalDeviceDescriptorIndexingProperties,
-    is_update_after_bind: bool,
-) -> u32 {
-    if is_update_after_bind {
-        return indexing
-            .max_per_stage_descriptor_update_after_bind_sampled_images
-            .min(indexing.max_descriptor_set_update_after_bind_sampled_images)
-            .min(indexing.max_per_stage_descriptor_update_after_bind_samplers)
-            .min(indexing.max_descriptor_set_update_after_bind_samplers)
-            .min(indexing.max_per_stage_update_after_bind_resources.saturating_sub(1));
-    }
-
-    limits
-        .max_per_stage_descriptor_sampled_images
-        .min(limits.max_descriptor_set_sampled_images)
-        .min(limits.max_per_stage_descriptor_samplers)
-        .min(limits.max_descriptor_set_samplers)
-        .min(limits.max_per_stage_resources.saturating_sub(1))
 }
 
 fn device_name(properties: &vk::PhysicalDeviceProperties) -> String {

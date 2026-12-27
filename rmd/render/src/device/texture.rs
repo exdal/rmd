@@ -1,15 +1,8 @@
 use ash::vk;
-use gir::{Access, BufferImageCopy, Domain, Extent3D, Offset3D, vulkan::VulkanContext};
+use gir::{Access, BufferImageCopy, Domain, Extent3D, Offset3D};
 
 use super::logical::LogicalDevice;
 use crate::error::GpuError;
-
-// a sampled 2d image and the view the bindless table binds
-#[derive(Clone, Copy)]
-pub(crate) struct Texture {
-    pub(crate) image: gir::Image,
-    pub(crate) view: vk::ImageView,
-}
 
 pub(crate) struct TextureUpload<'a> {
     pub(crate) image: gir::Image,
@@ -19,34 +12,6 @@ pub(crate) struct TextureUpload<'a> {
     // NONE for an image that holds nothing yet
     pub(crate) current: Access,
     pub(crate) resting: Access,
-}
-
-impl Texture {
-    pub(super) fn new(
-        logical: &LogicalDevice, context: &VulkanContext, driver: &gir::Driver, extent: vk::Extent2D,
-        format: gir::Format, name: &str,
-    ) -> Result<Self, GpuError> {
-        let image = allocate_image(driver, extent, format, name)?;
-        let info = vk::ImageViewCreateInfo::default()
-            .image(gir::vulkan::image_handle(&image))
-            .view_type(vk::ImageViewType::TYPE_2D)
-            .format(context.format(format))
-            .subresource_range(
-                vk::ImageSubresourceRange::default()
-                    .aspect_mask(vk::ImageAspectFlags::COLOR)
-                    .level_count(1)
-                    .layer_count(1),
-            );
-        let view = unsafe { logical.create_image_view(&info, None) }
-            .inspect_err(|_| gir::Allocator::persistent(driver).free_image(image))?;
-
-        Ok(Self { image, view })
-    }
-
-    pub(super) fn destroy(self, logical: &LogicalDevice, driver: &gir::Driver) {
-        unsafe { logical.destroy_image_view(self.view, None) };
-        gir::Allocator::persistent(driver).free_image(self.image);
-    }
 }
 
 pub(super) fn create_sampler(logical: &LogicalDevice, filter: vk::Filter) -> Result<vk::Sampler, GpuError> {

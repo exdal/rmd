@@ -25,12 +25,7 @@ impl Instance {
             return Err(GpuError::InstanceTooOld { found });
         }
 
-        let mut extensions = vec![
-            khr::surface::NAME,
-            khr::get_surface_capabilities2::NAME,
-            khr::get_physical_device_properties2::NAME,
-            surface::extension(window)?,
-        ];
+        let mut extensions = vec![khr::surface::NAME, surface::extension(window)?];
         let available = unsafe { entry.enumerate_instance_extension_properties(None) }?;
         for name in &extensions {
             if !has_extension(&available, name) {

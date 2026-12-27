@@ -1,5 +1,6 @@
 use prefab::PrefabInstanceId;
 
+use super::{areas::AreaIcons, cull::is_area_outline};
 use crate::{AREA_EDGES_ALL, GpuError, LightTile, SpriteInstance, SpriteLighting, UpdateRange};
 
 #[repr(C)]
@@ -33,7 +34,6 @@ const SPRITE_FLAG_FULLBRIGHT: u32 = 1 << 9;
 const SPRITE_FLAG_CLICK_THROUGH: u32 = 1 << 10;
 const SPRITE_FLAGS_SHIFT: u32 = 21;
 const SPRITE_TEXTURE_MASK: u32 = (1 << SPRITE_FLAGS_SHIFT) - 1;
-pub(crate) const SPRITE_TEXTURE_CAPACITY: u32 = SPRITE_TEXTURE_MASK + 1;
 // the cull sorts visible sprites into one list per kind
 pub(super) const SPRITE_LIST_SCENE: u32 = 0;
 pub(super) const SPRITE_LIST_OVERLAY_LIGHT: u32 = 1;
@@ -66,15 +66,17 @@ pub(super) fn gpu_light_tile(index: usize, tile: &LightTile) -> Result<GpuLightT
     Ok(GpuLightTile { corners })
 }
 
-pub(super) fn gpu_sprite_range(sprites: &[SpriteInstance], range: UpdateRange) -> Result<Vec<GpuSprite>, GpuError> {
+pub(super) fn gpu_sprite_range(
+    sprites: &[SpriteInstance], range: UpdateRange, icons: &mut AreaIcons,
+) -> Result<Vec<GpuSprite>, GpuError> {
     sprites[range.start..range.end]
         .iter()
         .enumerate()
-        .map(|(offset, sprite)| gpu_sprite(range.start + offset, sprite))
+        .map(|(offset, sprite)| gpu_sprite(range.start + offset, sprite, icons))
         .collect()
 }
 
-fn gpu_sprite(index: usize, sprite: &SpriteInstance) -> Result<GpuSprite, GpuError> {
+fn gpu_sprite(index: usize, sprite: &SpriteInstance, icons: &mut AreaIcons) -> Result<GpuSprite, GpuError> {
     // a hidden sprite is moved out of sight and emptied so the cull drops it
     if sprite.hidden {
         return gpu_sprite(
@@ -88,6 +90,7 @@ fn gpu_sprite(index: usize, sprite: &SpriteInstance) -> Result<GpuSprite, GpuErr
                 hidden: false,
                 ..*sprite
             },
+            icons,
         );
     }
 
@@ -116,7 +119,12 @@ fn gpu_sprite(index: usize, sprite: &SpriteInstance) -> Result<GpuSprite, GpuErr
     }
     let position = [sprite.x, sprite.y];
     let size = pack_half2(sprite.width, sprite.height).ok_or_else(|| out_of_range("size"))?;
-    let color = pack_unorm4x8(sprite.color).ok_or_else(|| out_of_range("color"))?;
+    let color = if is_area_outline(sprite) {
+        Some(icons.index(sprite.texture))
+    } else {
+        pack_unorm4x8(sprite.color)
+    }
+    .ok_or_else(|| out_of_range("color"))?;
     let source_position = pack_u16x2(sprite.texture.source_position).ok_or_else(|| out_of_range("source position"))?;
     let source_size =
         pack_u16x2([sprite.texture.width, sprite.texture.height]).ok_or_else(|| out_of_range("source size"))?;
@@ -153,6 +161,11 @@ fn split_owner(owner: u64) -> [u32; 2] {
 
 pub(super) fn payload_bytes<T: Copy>(values: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values)) }
+}
+
+// `fract() == 0.0`, which baseline x86-64 has no instruction for and calls libm
+pub(super) fn is_whole(value: f32) -> bool {
+    value as i32 as f32 == value
 }
 
 fn pack_half2(x: f32, y: f32) -> Option<u32> {
@@ -234,6 +247,17 @@ mod tests {
     }
 
     #[test]
+    fn whole_numbers_are_told_from_fractions() {
+        for value in [0.0, -0.0, 1.0, -32.0, 8160.0, -1.0e9] {
+            assert!(is_whole(value), "{value}");
+        }
+
+        for value in [0.5, -0.25, 31.999, 2048.001, f32::NAN, f32::INFINITY] {
+            assert!(!is_whole(value), "{value}");
+        }
+    }
+
+    #[test]
     fn area_edges_and_tile_geometry_reach_the_gpu() {
         let mut area = sprite(37);
         area.area_owner = PrefabInstanceId::from_raw(0x1234_5678_9abc_def0);
@@ -251,14 +275,15 @@ mod tests {
         };
         area.color = [0.0; 4];
 
-        let gpu = gpu_sprite(0, &area).expect("pack");
+        let gpu = gpu_sprite(0, &area, &mut AreaIcons::default()).expect("pack");
 
         assert_eq!(gpu.owner, [area.owner.get() as u32, 0]);
         assert_eq!(gpu.area_owner, [0x9abc_def0, 0x1234_5678]);
         assert_eq!(gpu.position, [32.0, 64.0]);
         assert_eq!(gpu.z, 37);
         assert_eq!(gpu.packed_size, 0x5000_5000);
-        assert_eq!(gpu.color, 0);
+        // the first icon after the white color
+        assert_eq!(gpu.color, 1);
         assert_eq!(gpu.source_position_size, [0x0008_0004, 0x0018_0010]);
         assert_eq!(gpu.texture_flags & SPRITE_TEXTURE_MASK, 3);
         assert_eq!(
@@ -272,7 +297,7 @@ mod tests {
         let mut area = sprite(1);
         area.is_area = true;
 
-        let gpu = gpu_sprite(0, &area).expect("pack");
+        let gpu = gpu_sprite(0, &area, &mut AreaIcons::default()).expect("pack");
 
         assert_eq!(
             gpu.texture_flags >> SPRITE_FLAGS_SHIFT,
@@ -286,7 +311,7 @@ mod tests {
         openspace.click_through = true;
         openspace.texture.index = SPRITE_TEXTURE_MASK;
 
-        let gpu = gpu_sprite(0, &openspace).expect("pack");
+        let gpu = gpu_sprite(0, &openspace, &mut AreaIcons::default()).expect("pack");
 
         assert_eq!(gpu.texture_flags & SPRITE_TEXTURE_MASK, SPRITE_TEXTURE_MASK);
         assert_eq!(gpu.texture_flags >> SPRITE_FLAGS_SHIFT, SPRITE_FLAG_CLICK_THROUGH);
@@ -295,11 +320,14 @@ mod tests {
     #[test]
     fn node_eligibility_does_not_consume_texture_or_appearance_flags() {
         let mut node = sprite(1);
-        assert_eq!(gpu_sprite(0, &node).unwrap().node_pickable, 0);
+        assert_eq!(
+            gpu_sprite(0, &node, &mut AreaIcons::default()).unwrap().node_pickable,
+            0
+        );
         node.node_pickable = true;
         node.texture.index = SPRITE_TEXTURE_MASK;
         node.click_through = true;
-        let gpu = gpu_sprite(0, &node).unwrap();
+        let gpu = gpu_sprite(0, &node, &mut AreaIcons::default()).unwrap();
         assert_eq!(gpu.node_pickable, 1);
         assert_eq!(gpu.texture_flags & SPRITE_TEXTURE_MASK, SPRITE_TEXTURE_MASK);
         assert_eq!(gpu.texture_flags >> SPRITE_FLAGS_SHIFT, SPRITE_FLAG_CLICK_THROUGH);
@@ -316,10 +344,10 @@ mod tests {
         let mut subtract = sprite(1);
         subtract.lighting = SpriteLighting::OverlayLightSubtract;
 
-        let emissive = gpu_sprite(0, &emissive).expect("pack emissive");
-        let blocker = gpu_sprite(1, &blocker).expect("pack blocker");
-        let overlay = gpu_sprite(2, &overlay).expect("pack overlay light");
-        let subtract = gpu_sprite(3, &subtract).expect("pack subtractive overlay light");
+        let emissive = gpu_sprite(0, &emissive, &mut AreaIcons::default()).expect("pack emissive");
+        let blocker = gpu_sprite(1, &blocker, &mut AreaIcons::default()).expect("pack blocker");
+        let overlay = gpu_sprite(2, &overlay, &mut AreaIcons::default()).expect("pack overlay light");
+        let subtract = gpu_sprite(3, &subtract, &mut AreaIcons::default()).expect("pack subtractive overlay light");
 
         assert_eq!(emissive.texture_flags >> SPRITE_FLAGS_SHIFT, SPRITE_FLAG_EMISSIVE_MASK);
         assert_ne!(SPRITE_FLAG_EMISSIVE_MASK, SPRITE_FLAG_FULLBRIGHT);
@@ -379,16 +407,16 @@ mod tests {
     #[test]
     fn a_sprite_transform_packs_as_two_half_pairs() {
         let mut instance = sprite(1);
-        let identity = gpu_sprite(0, &instance).expect("identity transform");
+        let identity = gpu_sprite(0, &instance, &mut AreaIcons::default()).expect("identity transform");
         assert_eq!(identity.transform, [0x0000_3c00, 0x3c00_0000]);
 
         instance.transform = [0.0, 1.0, -1.0, 0.0];
-        let turned = gpu_sprite(0, &instance).expect("turned transform");
+        let turned = gpu_sprite(0, &instance, &mut AreaIcons::default()).expect("turned transform");
         assert_eq!(turned.transform, [0x3c00_0000, 0x0000_bc00]);
 
         instance.transform[0] = 70_000.0;
         assert_eq!(
-            gpu_sprite(7, &instance),
+            gpu_sprite(7, &instance, &mut AreaIcons::default()),
             Err(GpuError::SpritePackingOutOfRange {
                 sprite: 7,
                 field: "transform"
@@ -401,13 +429,15 @@ mod tests {
         let mut instance = sprite(1);
         instance.x = 70_000.0;
         assert_eq!(
-            gpu_sprite(7, &instance).expect("f32 position").position,
+            gpu_sprite(7, &instance, &mut AreaIcons::default())
+                .expect("f32 position")
+                .position,
             [70_000.0, 0.0]
         );
 
         instance.x = f32::NAN;
         assert_eq!(
-            gpu_sprite(7, &instance),
+            gpu_sprite(7, &instance, &mut AreaIcons::default()),
             Err(GpuError::SpritePackingOutOfRange {
                 sprite: 7,
                 field: "position"
@@ -417,7 +447,7 @@ mod tests {
         instance.x = 0.0;
         instance.width = 70_000.0;
         assert_eq!(
-            gpu_sprite(7, &instance),
+            gpu_sprite(7, &instance, &mut AreaIcons::default()),
             Err(GpuError::SpritePackingOutOfRange {
                 sprite: 7,
                 field: "size"
@@ -427,7 +457,7 @@ mod tests {
         instance.width = 0.0;
         instance.color[0] = f32::NAN;
         assert_eq!(
-            gpu_sprite(7, &instance),
+            gpu_sprite(7, &instance, &mut AreaIcons::default()),
             Err(GpuError::SpritePackingOutOfRange {
                 sprite: 7,
                 field: "color"
@@ -437,7 +467,7 @@ mod tests {
         instance.color = [1.0; 4];
         instance.texture.source_position = [u16::MAX as u32 + 1, 0];
         assert_eq!(
-            gpu_sprite(7, &instance),
+            gpu_sprite(7, &instance, &mut AreaIcons::default()),
             Err(GpuError::SpritePackingOutOfRange {
                 sprite: 7,
                 field: "source position"
@@ -447,7 +477,7 @@ mod tests {
         instance.texture.source_position = [0, 0];
         instance.texture.width = u16::MAX as u32 + 1;
         assert_eq!(
-            gpu_sprite(7, &instance),
+            gpu_sprite(7, &instance, &mut AreaIcons::default()),
             Err(GpuError::SpritePackingOutOfRange {
                 sprite: 7,
                 field: "source size"
@@ -457,7 +487,7 @@ mod tests {
         instance.texture.width = 0;
         instance.texture.index = SPRITE_TEXTURE_MASK + 1;
         assert_eq!(
-            gpu_sprite(7, &instance),
+            gpu_sprite(7, &instance, &mut AreaIcons::default()),
             Err(GpuError::SpritePackingOutOfRange {
                 sprite: 7,
                 field: "texture index"
@@ -470,11 +500,11 @@ mod tests {
         let mut instance = sprite(1);
         instance.x = 2_080.0;
         instance.y = -2_080.0;
-        let original = gpu_sprite(0, &instance).expect("pack");
+        let original = gpu_sprite(0, &instance, &mut AreaIcons::default()).expect("pack");
 
         instance.x -= 1.0;
         instance.y += 1.0;
-        let shifted = gpu_sprite(0, &instance).expect("pack");
+        let shifted = gpu_sprite(0, &instance, &mut AreaIcons::default()).expect("pack");
 
         assert_eq!(original.position, [2_080.0, -2_080.0]);
         assert_eq!(shifted.position, [2_079.0, -2_079.0]);

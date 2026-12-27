@@ -1,3 +1,4 @@
 *.dm text eol=lf
 rmd/prelude/BYOND_VERSION text eol=lf
 rmd/render/shaders/spirv/*.spv binary
+rmd/render/shaders/spirv/*.json -diff

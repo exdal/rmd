@@ -40,17 +40,16 @@ impl Renderer {
         imgui::sprite_texture(index)
     }
 
-    pub fn new(mut device: Device, width: u32, height: u32, texture_capacity: usize) -> Result<Self, GpuError> {
+    pub fn new(mut device: Device, width: u32, height: u32) -> Result<Self, GpuError> {
         let size = [width.max(1), height.max(1)];
         let frames = gir::Context::new(device.driver())?;
         let swapchain = device.create_swapchain(device.surface(), size, None)?;
-        let mut sheets =
-            SheetCache::new(&mut device, texture_capacity).inspect_err(|_| device.destroy_swapchain(swapchain))?;
+        let mut sheets = SheetCache::new(&mut device).inspect_err(|_| device.destroy_swapchain(swapchain))?;
         let mut imgui = ImGuiPass::new(&device).inspect_err(|_| {
             sheets.destroy(&device);
             device.destroy_swapchain(swapchain);
         })?;
-        let map = MapPass::new(&device, sheets.table()).inspect_err(|_| {
+        let map = MapPass::new(&mut device).inspect_err(|_| {
             imgui.destroy(&device);
             sheets.destroy(&device);
             device.destroy_swapchain(swapchain);
@@ -78,12 +77,11 @@ impl Renderer {
         self.is_stale = true;
     }
 
-    pub fn texture_capacity(&self) -> usize {
-        self.sheets.capacity()
-    }
-
     pub fn set_textures(&mut self, catalog: &TextureCatalog) -> Result<(), GpuError> {
-        self.sheets.set_catalog(&mut self.device, catalog)
+        let kept = self.sheets.kept(catalog);
+        self.map.forget_sheets(kept);
+
+        self.sheets.set_catalog(&mut self.device, catalog, kept)
     }
 
     pub fn sync_imgui_textures<'ctx>(&mut self, pending: PendingFrame<'ctx>) -> Result<ImGuiFrame<'ctx>, GpuError> {
@@ -173,7 +171,8 @@ impl Renderer {
         let mut after = self.device.pending_uploads().to_vec();
         after.extend(self.frames.last_sync_point());
 
-        self.map.capture(&self.device, &after, frame, view, origin, size)
+        self.map
+            .capture(&self.device, &self.sheets, &after, frame, view, origin, size)
     }
 
     pub fn release_viewports(&mut self) -> Result<(), GpuError> {
@@ -193,7 +192,7 @@ impl Renderer {
 
     fn record_frame(&mut self, frame: &Frame<'_>, list: &DrawList, others: &[DrawList]) -> gir::Result<gir::Submitted> {
         let mut module = self.frames.begin()?;
-        let map_views = self.map.record(&mut module, frame)?;
+        let map_views = self.map.record(&mut module, frame, &self.sheets)?;
         let target = self.swapchain.acquire(&mut module);
         module.clear(target, &BLACK);
         self.imgui.record(&mut module, target, list, &map_views)?;

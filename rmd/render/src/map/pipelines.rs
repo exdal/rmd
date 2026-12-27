@@ -1,8 +1,4 @@
-use crate::{
-    GpuError,
-    device::{BindlessTable, Device},
-    shaders,
-};
+use crate::{GpuError, device::Device, shaders};
 
 pub(super) struct Pipelines {
     pub(super) scene: gir::PipelineId,
@@ -20,38 +16,29 @@ pub(super) struct Pipelines {
 }
 
 impl Pipelines {
-    pub(super) fn new(device: &Device, table: &BindlessTable) -> Result<Self, GpuError> {
-        let scene = device.create_pipeline(
-            "sprite scene",
-            &[shaders::SPRITE_VERT, shaders::SPRITE_SCENE_FRAG],
-            Some(table),
-        )?;
+    pub(super) fn new(device: &Device) -> Result<Self, GpuError> {
+        let scene = device.create_pipeline("sprite scene", &[shaders::SPRITE_VERT, shaders::SPRITE_SCENE_FRAG])?;
         let overlay_light = device
             .create_pipeline(
                 "sprite overlay light",
                 &[shaders::SPRITE_VERT, shaders::SPRITE_OVERLAY_LIGHT_FRAG],
-                Some(table),
             )
             .inspect_err(|_| device.destroy_pipeline(scene))?;
         let lighting = device
-            .create_pipeline("lighting", &[shaders::LIGHTING_VERT, shaders::LIGHTING_FRAG], None)
+            .create_pipeline("lighting", &[shaders::LIGHTING_VERT, shaders::LIGHTING_FRAG])
             .inspect_err(|_| {
                 device.destroy_pipeline(scene);
                 device.destroy_pipeline(overlay_light);
             })?;
         let resolve = device
-            .create_pipeline(
-                "scene resolve",
-                &[shaders::LIGHTING_VERT, shaders::SCENE_RESOLVE_FRAG],
-                None,
-            )
+            .create_pipeline("scene resolve", &[shaders::LIGHTING_VERT, shaders::SCENE_RESOLVE_FRAG])
             .inspect_err(|_| {
                 device.destroy_pipeline(scene);
                 device.destroy_pipeline(overlay_light);
                 device.destroy_pipeline(lighting);
             })?;
         let blur = device
-            .create_pipeline("blur", &[shaders::BLUR_VERT, shaders::BLUR_FRAG], None)
+            .create_pipeline("blur", &[shaders::BLUR_VERT, shaders::BLUR_FRAG])
             .inspect_err(|_| {
                 device.destroy_pipeline(scene);
                 device.destroy_pipeline(overlay_light);
@@ -59,7 +46,7 @@ impl Pipelines {
                 device.destroy_pipeline(resolve);
             })?;
         let sprite = device
-            .create_pipeline("sprite", &[shaders::SPRITE_VERT, shaders::SPRITE_FRAG], Some(table))
+            .create_pipeline("sprite", &[shaders::SPRITE_VERT, shaders::SPRITE_FRAG])
             .inspect_err(|_| {
                 device.destroy_pipeline(scene);
                 device.destroy_pipeline(overlay_light);
@@ -68,7 +55,7 @@ impl Pipelines {
                 device.destroy_pipeline(blur);
             })?;
         let area_color = device
-            .create_pipeline("area color", &[shaders::AREA_COLOR_COMP], Some(table))
+            .create_pipeline("area color", &[shaders::AREA_COLOR_COMP])
             .inspect_err(|_| {
                 device.destroy_pipeline(scene);
                 device.destroy_pipeline(overlay_light);
@@ -81,7 +68,6 @@ impl Pipelines {
             .create_pipeline(
                 "sprite visibility",
                 &[shaders::SPRITE_VERT, shaders::SPRITE_VISIBILITY_FRAG],
-                Some(table),
             )
             .inspect_err(|_| {
                 device.destroy_pipeline(scene);
@@ -93,11 +79,7 @@ impl Pipelines {
                 device.destroy_pipeline(area_color);
             })?;
         let interaction = device
-            .create_pipeline(
-                "interaction",
-                &[shaders::INTERACTION_VERT, shaders::INTERACTION_FRAG],
-                None,
-            )
+            .create_pipeline("interaction", &[shaders::INTERACTION_VERT, shaders::INTERACTION_FRAG])
             .inspect_err(|_| {
                 device.destroy_pipeline(scene);
                 device.destroy_pipeline(overlay_light);
@@ -109,7 +91,7 @@ impl Pipelines {
                 device.destroy_pipeline(visibility);
             })?;
         let guide = device
-            .create_pipeline("guide", &[shaders::GUIDE_VERT, shaders::GUIDE_FRAG], None)
+            .create_pipeline("guide", &[shaders::GUIDE_VERT, shaders::GUIDE_FRAG])
             .inspect_err(|_| {
                 device.destroy_pipeline(scene);
                 device.destroy_pipeline(overlay_light);
@@ -121,22 +103,20 @@ impl Pipelines {
                 device.destroy_pipeline(visibility);
                 device.destroy_pipeline(interaction);
             })?;
-        let pick = device
-            .create_pipeline("pick", &[shaders::PICK_COMP], None)
-            .inspect_err(|_| {
-                device.destroy_pipeline(scene);
-                device.destroy_pipeline(overlay_light);
-                device.destroy_pipeline(lighting);
-                device.destroy_pipeline(resolve);
-                device.destroy_pipeline(blur);
-                device.destroy_pipeline(sprite);
-                device.destroy_pipeline(area_color);
-                device.destroy_pipeline(visibility);
-                device.destroy_pipeline(interaction);
-                device.destroy_pipeline(guide);
-            })?;
+        let pick = device.create_pipeline("pick", &[shaders::PICK_COMP]).inspect_err(|_| {
+            device.destroy_pipeline(scene);
+            device.destroy_pipeline(overlay_light);
+            device.destroy_pipeline(lighting);
+            device.destroy_pipeline(resolve);
+            device.destroy_pipeline(blur);
+            device.destroy_pipeline(sprite);
+            device.destroy_pipeline(area_color);
+            device.destroy_pipeline(visibility);
+            device.destroy_pipeline(interaction);
+            device.destroy_pipeline(guide);
+        })?;
         let capture = device
-            .create_pipeline("capture", &[shaders::CAPTURE_COMP], None)
+            .create_pipeline("capture", &[shaders::CAPTURE_COMP])
             .inspect_err(|_| {
                 device.destroy_pipeline(scene);
                 device.destroy_pipeline(overlay_light);

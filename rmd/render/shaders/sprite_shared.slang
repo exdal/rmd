@@ -17,6 +17,17 @@ public static const u32 SPRITE_FLAG_FULLBRIGHT = 1 << 9;
 public static const u32 SPRITE_FLAG_CLICK_THROUGH = 1 << 10;
 public static const u32 SPRITE_FLAGS_SHIFT = 21;
 public static const u32 SPRITE_TEXTURE_MASK = (1 << SPRITE_FLAGS_SHIFT) - 1;
+public static const u32 VISIBLE_SLOT_SHIFT = 28;
+public static const u32 VISIBLE_INDEX_MASK = (1 << VISIBLE_SLOT_SHIFT) - 1;
+
+// blending replaces the id below where alpha is 1, and keeps it where alpha is 0
+public func pack_visibility(u32 id) -> f32x4 {
+    return f32x4(unpack_unorm4x8(id).rgb, 1.0);
+}
+
+public func unpack_visibility(f32x4 packed) -> u32 {
+    return pack_unorm4x8(f32x4(packed.rgb, 0.0));
+}
 
 public struct Sprite {
     public u32x2 owner;
@@ -50,6 +61,10 @@ public struct Sprite {
 
     public func color() -> f32x4 {
         return unpack_unorm4x8(this.packed_color);
+    }
+
+    public func area_icon() -> u32 {
+        return this.packed_color;
     }
 
     public func source_position() -> u32x2 {

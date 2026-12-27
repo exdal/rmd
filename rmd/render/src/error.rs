@@ -15,14 +15,6 @@ pub enum GpuError {
     NoSuitableDevice(Vec<RejectedDevice>),
     NoGraphicsQueue,
     UnsupportedWindow,
-    TooManyTextures {
-        requested: u32,
-        limit: u32,
-    },
-    TextureCapacityExceeded {
-        requested: u32,
-        capacity: u32,
-    },
     TextureUploadTooLarge,
     TextureLoad {
         path: String,
@@ -93,16 +85,6 @@ impl std::fmt::Display for GpuError {
             },
             Self::NoGraphicsQueue => write!(f, "the selected device has no graphics and compute queue"),
             Self::UnsupportedWindow => write!(f, "unsupported window system"),
-            Self::TooManyTextures { requested, limit } => {
-                write!(
-                    f,
-                    "the scene needs {requested} bindless textures, but the device supports {limit}"
-                )
-            },
-            Self::TextureCapacityExceeded { requested, capacity } => write!(
-                f,
-                "the renderer was created for {capacity} DMI sheets, but this catalog contains {requested}"
-            ),
             Self::SpriteUploadTooLarge => write!(f, "sprite data is too large to upload"),
             Self::TextureUploadTooLarge => write!(f, "sprite texture data is too large to upload"),
             Self::TextureLoad { path, message } => write!(f, "could not decode texture '{path}': {message}"),
@@ -157,7 +139,6 @@ pub enum Shortfall {
     NoSwapchain,
     MissingFeature(&'static str),
     NoGraphicsComputeQueue,
-    NoBindlessTextures,
 }
 
 impl std::fmt::Display for Shortfall {
@@ -172,7 +153,6 @@ impl std::fmt::Display for Shortfall {
             Self::NoSwapchain => write!(f, "it cannot present to a window (no swapchain support)"),
             Self::MissingFeature(name) => write!(f, "it lacks the {name} feature"),
             Self::NoGraphicsComputeQueue => write!(f, "it has no queue that supports both graphics and compute"),
-            Self::NoBindlessTextures => write!(f, "it does not support bindless texture arrays"),
         }
     }
 }
@@ -198,7 +178,7 @@ impl std::fmt::Display for RejectedDevice {
     }
 }
 
-fn format_version(version: u32) -> String {
+pub(crate) fn format_version(version: u32) -> String {
     format!(
         "{}.{}.{}",
         vk::api_version_major(version),

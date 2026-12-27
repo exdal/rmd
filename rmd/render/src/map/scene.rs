@@ -2,6 +2,7 @@ use ash::vk;
 use gir::{Access, BlendPreset, ClearValue, CompareOp, DepthState, ImageInfo, ImageUsage, PrimitiveTopology};
 
 use super::{
+    batch::SpriteDraws,
     common::{SPRITE_LIST_AREA_OUTLINE, SPRITE_LIST_OVERLAY_LIGHT, SPRITE_LIST_SCENE, owner_words},
     cull::CulledSprites,
     lights::LightingPush,
@@ -10,6 +11,7 @@ use super::{
 use crate::{
     Camera, MapViewFrame,
     renderer::{BLACK, TRANSPARENT},
+    sheets::SheetCache,
     spec,
 };
 
@@ -98,12 +100,15 @@ pub(super) struct Scene<'a> {
     pub(super) sprites: gir::ValueId,
     pub(super) visible: gir::ValueId,
     pub(super) culled: &'a CulledSprites,
+    pub(super) sheets: &'a SheetCache,
+    pub(super) area_colors: gir::ValueId,
     pub(super) show_areas: bool,
     pub(super) show_area_outlines: bool,
     pub(super) draws_area_outlines: bool,
-    pub(super) blur_underlays: bool,
     pub(super) blur_sampler: vk::Sampler,
     pub(super) lights: Option<Lights>,
+    pub(super) visibility: Option<gir::ValueId>,
+    pub(super) node_mode: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -111,6 +116,7 @@ struct MapTargets {
     color: gir::ValueId,
     emissive: gir::ValueId,
     level_depth: Option<gir::ValueId>,
+    visibility: Option<gir::ValueId>,
 }
 
 pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene: &Scene<'_>) -> gir::ValueId {
@@ -152,9 +158,11 @@ pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene:
         color,
         emissive,
         level_depth,
+        visibility: scene.visibility,
     };
 
-    if scene.blur_underlays {
+    // most maps have nothing below the level on screen
+    if !scene.culled.batches(SPRITE_LIST_SCENE, false).is_empty() {
         let underlay = module.transient_image(&ImageInfo {
             extent: scene.extent,
             format: gir::Format::RGBA8_UNORM,
@@ -169,6 +177,7 @@ pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene:
             scene,
             MapTargets {
                 color: underlay,
+                visibility: None,
                 ..targets
             },
             false,
@@ -207,14 +216,17 @@ pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene:
         });
         module.clear(overlay_lightmap, &BLACK);
 
-        let underlays = scene.culled.segment(SPRITE_LIST_OVERLAY_LIGHT, false);
-        let active = scene.culled.segment(SPRITE_LIST_OVERLAY_LIGHT, true);
+        let underlays = scene.culled.batches(SPRITE_LIST_OVERLAY_LIGHT, false);
+        let active = scene.culled.batches(SPRITE_LIST_OVERLAY_LIGHT, true);
+        let draws = SpriteDraws::new(module, scene.sheets, underlays.iter().chain(active));
+        let mut attachments = vec![
+            (overlay_lightmap, Access::COLOR_RW),
+            (level_depth, Access::DEPTH_STENCIL_RW),
+            (visible, Access::VERTEX_READ),
+        ];
+        attachments.extend(draws.attachments());
         module
-            .begin_rendering(&[
-                (overlay_lightmap, Access::COLOR_RW),
-                (level_depth, Access::DEPTH_STENCIL_RW),
-                (visible, Access::VERTEX_READ),
-            ])
+            .begin_rendering(&attachments)
             .with_name(&format!("{name} overlay lights"))
             .bind_graphics_pipeline(pipelines.overlay_light)
             .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
@@ -224,22 +236,7 @@ pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene:
             .bind_buffer(0, 2, visible)
             .specialize(spec::SHOW_AREAS, scene.show_areas)
             .specialize(spec::SHOW_AREA_OUTLINES, scene.show_area_outlines)
-            .push_constants(
-                0,
-                &CameraPush {
-                    base: underlays.offset,
-                    ..scene.camera
-                },
-            )
-            .draw(4, underlays.count)
-            .push_constants(
-                0,
-                &CameraPush {
-                    base: active.offset,
-                    ..scene.camera
-                },
-            )
-            .draw(4, active.count)
+            .record(draws.record(scene.camera))
             .end_rendering();
 
         module
@@ -267,29 +264,27 @@ pub(super) fn record(module: &mut gir::Module<'_>, pipelines: &Pipelines, scene:
     }
 
     if scene.draws_area_outlines {
-        let outlines = scene.culled.segment(SPRITE_LIST_AREA_OUTLINE, true);
+        let outlines = scene.culled.batches(SPRITE_LIST_AREA_OUTLINE, true);
+        let draws = SpriteDraws::new(module, scene.sheets, outlines);
+        let mut attachments = vec![
+            (resolved, Access::COLOR_RW),
+            (visible, Access::VERTEX_READ),
+            (scene.area_colors, Access::FRAGMENT_READ),
+        ];
+        attachments.extend(draws.attachments());
         module
-            .begin_rendering(&[
-                (resolved, Access::COLOR_RW), //
-                (visible, Access::VERTEX_READ),
-            ])
+            .begin_rendering(&attachments)
             .with_name(&format!("{name} area outlines"))
             .bind_graphics_pipeline(pipelines.sprite)
             .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
             .broadcast_color_blend_preset(BlendPreset::PREMULTIPLIED_ALPHA_BLEND)
             .bind_buffer(0, 1, scene.sprites)
             .bind_buffer(0, 2, visible)
+            .bind_buffer(0, 3, scene.area_colors)
             .specialize(spec::SHOW_AREAS, scene.show_areas)
             .specialize(spec::SHOW_AREA_OUTLINES, scene.show_area_outlines)
             .specialize(spec::SPRITE_EDGE_ONLY, true)
-            .push_constants(
-                0,
-                &CameraPush {
-                    base: outlines.offset,
-                    ..scene.camera
-                },
-            )
-            .draw(4, outlines.count)
+            .record(draws.record(scene.camera))
             .end_rendering();
     }
 
@@ -300,39 +295,46 @@ fn draw_map(
     module: &mut gir::Module<'_>, pipelines: &Pipelines, scene: &Scene<'_>, targets: MapTargets, is_active: bool,
     name: &str,
 ) {
-    let segment = scene.culled.segment(SPRITE_LIST_SCENE, is_active);
+    let draws = SpriteDraws::new(module, scene.sheets, scene.culled.batches(SPRITE_LIST_SCENE, is_active));
 
     let mut attachments = vec![
         (targets.color, Access::COLOR_RW),
         (targets.emissive, Access::COLOR_RW),
         (scene.visible, Access::VERTEX_READ),
     ];
+    if let Some(visibility) = targets.visibility {
+        attachments.push((visibility, Access::COLOR_RW));
+    }
+
     if let Some(level_depth) = targets.level_depth {
         attachments.push((level_depth, Access::DEPTH_STENCIL_RW));
     }
 
+    attachments.extend(draws.attachments());
+
+    let pipeline = match targets.visibility {
+        Some(_) => pipelines.visibility,
+        None => pipelines.scene,
+    };
     let pass = module
         .begin_rendering(&attachments)
         .with_name(name)
-        .bind_graphics_pipeline(pipelines.scene)
+        .bind_graphics_pipeline(pipeline)
         .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
         .broadcast_color_blend_preset(BlendPreset::PREMULTIPLIED_ALPHA_BLEND);
     if targets.level_depth.is_some() {
         pass.set_depth(&LEVEL_DEPTH_WRITE);
     }
 
+    if targets.visibility.is_some() {
+        pass.specialize(spec::NODE_MODE, scene.node_mode);
+    }
+
     pass.bind_buffer(0, 1, scene.sprites)
         .bind_buffer(0, 2, scene.visible)
         .specialize(spec::SHOW_AREAS, scene.show_areas)
         .specialize(spec::SHOW_AREA_OUTLINES, scene.show_area_outlines)
-        .push_constants(
-            0,
-            &CameraPush {
-                base: segment.offset,
-                ..scene.camera
-            },
-        )
-        .draw(4, segment.count)
+        .record(draws.record(scene.camera))
         .end_rendering();
 }
 
@@ -341,10 +343,12 @@ mod tests {
     use gir::{DescriptorType, DescriptorUsage};
 
     use super::*;
-    use crate::shaders::{
-        BLUR_FRAG, BLUR_VERT, SPRITE_FRAG, SPRITE_FRAG_SPEC_IDS, SPRITE_OVERLAY_LIGHT_FRAG,
-        SPRITE_OVERLAY_LIGHT_FRAG_SPEC_IDS, SPRITE_SCENE_FRAG, SPRITE_SCENE_FRAG_SPEC_IDS, SPRITE_VERT,
-        SPRITE_VERT_SPEC_IDS,
+    use crate::{
+        map::fixtures::sprite_fragment_slots,
+        shaders::{
+            BLUR_FRAG, BLUR_VERT, SPRITE_FRAG, SPRITE_FRAG_SPEC_IDS, SPRITE_OVERLAY_LIGHT_FRAG, SPRITE_SCENE_FRAG,
+            SPRITE_VERT, SPRITE_VERT_SPEC_IDS,
+        },
     };
 
     #[test]
@@ -412,8 +416,12 @@ mod tests {
     }
 
     #[test]
-    fn the_sprite_fragment_shaders_read_the_sprites_and_the_bindless_textures() {
-        for shader in [SPRITE_SCENE_FRAG, SPRITE_OVERLAY_LIGHT_FRAG, SPRITE_FRAG] {
+    fn the_sprite_fragment_shaders_read_the_sprites_and_a_batch_of_sheets() {
+        for (shader, draws_outlines) in [
+            (SPRITE_SCENE_FRAG, false),
+            (SPRITE_OVERLAY_LIGHT_FRAG, false),
+            (SPRITE_FRAG, true),
+        ] {
             let mut slots = shader
                 .reflection
                 .bindings
@@ -422,7 +430,13 @@ mod tests {
                 .collect::<Vec<_>>();
             slots.sort_unstable();
 
-            assert_eq!(slots, [(0, 1), (1, 0)]);
+            let mut expected = sprite_fragment_slots();
+            // which take their colors from a buffer of their own
+            if draws_outlines {
+                expected.insert(1, (0, 3));
+            }
+
+            assert_eq!(slots, expected);
         }
     }
 
@@ -432,7 +446,5 @@ mod tests {
         assert!(SPRITE_VERT_SPEC_IDS.contains(&spec::SHOW_AREA_OUTLINES));
         assert!(SPRITE_FRAG_SPEC_IDS.contains(&spec::SPRITE_EDGE_ONLY));
         assert!(SPRITE_FRAG_SPEC_IDS.contains(&spec::SHOW_AREAS));
-        assert!(SPRITE_SCENE_FRAG_SPEC_IDS.contains(&spec::SHOW_AREAS));
-        assert!(SPRITE_OVERLAY_LIGHT_FRAG_SPEC_IDS.contains(&spec::SHOW_AREAS));
     }
 }

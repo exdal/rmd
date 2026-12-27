@@ -1,4 +1,5 @@
 mod areas;
+mod batch;
 mod capture;
 mod common;
 mod cull;
@@ -16,10 +17,10 @@ mod fixtures;
 use std::time::Instant;
 
 use ash::vk;
-use gir::{Access, BufferUsage};
+use gir::{Access, BufferUsage, Domain};
 
-pub(crate) use self::common::SPRITE_TEXTURE_CAPACITY;
 use self::{
+    areas::AreaColors,
     cull::{CullView, CulledSprites},
     interaction::{Interaction, VisibilityId, cursor},
     lights::{LightStore, LightingPush, lit},
@@ -30,7 +31,8 @@ use self::{
 };
 use crate::{
     Frame, GpuError, PickRequest, PickResult,
-    device::{BindlessTable, Device, upload_frame},
+    device::{Device, upload_frame},
+    sheets::SheetCache,
 };
 
 pub(crate) struct MapPass {
@@ -40,16 +42,16 @@ pub(crate) struct MapPass {
     pipelines: Pipelines,
     blur_sampler: vk::Sampler,
     pick_readback: gir::Buffer,
-    area_group_limit: u32,
+    area_colors: AreaColors,
     culled: Vec<CulledSprites>,
     highlight_started_at: Instant,
 }
 
 impl MapPass {
-    pub(crate) fn new(device: &Device, table: &BindlessTable) -> Result<Self, GpuError> {
+    pub(crate) fn new(device: &mut Device) -> Result<Self, GpuError> {
         let mut sprites = SpriteStore::new(device)?;
         let mut lights = LightStore::new(device).inspect_err(|_| sprites.destroy(device))?;
-        let pipelines = Pipelines::new(device, table).inspect_err(|_| {
+        let pipelines = Pipelines::new(device).inspect_err(|_| {
             sprites.destroy(device);
             lights.destroy(device);
         })?;
@@ -71,6 +73,13 @@ impl MapPass {
                 pipelines.destroy(device);
                 device.destroy_sampler(blur_sampler);
             })?;
+        let area_colors = AreaColors::new(device).inspect_err(|_| {
+            sprites.destroy(device);
+            lights.destroy(device);
+            pipelines.destroy(device);
+            device.destroy_sampler(blur_sampler);
+            device.destroy_buffer(pick_readback);
+        })?;
 
         Ok(Self {
             sprites,
@@ -79,7 +88,7 @@ impl MapPass {
             pipelines,
             blur_sampler,
             pick_readback,
-            area_group_limit: device.limits.max_compute_work_group_count_x,
+            area_colors,
             culled: Vec::new(),
             highlight_started_at: Instant::now(),
         })
@@ -89,25 +98,33 @@ impl MapPass {
         self.sprites.destroy(device);
         self.previews.destroy(device);
         self.lights.destroy(device);
+        self.area_colors.destroy(device);
         self.pipelines.destroy(device);
         device.destroy_sampler(self.blur_sampler);
         device.destroy_buffer(self.pick_readback);
     }
 
     pub(crate) fn sync(&mut self, device: &mut Device, frame: &Frame<'_>) -> Result<(), GpuError> {
-        self.sprites.sync(device, frame)?;
+        self.sprites.sync(device, frame, &mut self.area_colors.icons)?;
         self.lights.sync(device, frame)?;
-        self.previews.sync(device, frame)?;
+        self.previews.sync(device, frame, &mut self.area_colors.icons)?;
 
         self.cull(frame)
     }
 
     pub(crate) fn settle(&mut self) {
-        self.sprites.settle();
+        self.area_colors.icons.settle();
     }
 
     pub(crate) fn sheets(&self) -> impl Iterator<Item = u32> + '_ {
-        self.sprites.sheets().chain(self.previews.sheets())
+        self.sprites
+            .sheets()
+            .chain(self.previews.sheets())
+            .chain(self.area_colors.icons.sheets())
+    }
+
+    pub(crate) fn forget_sheets(&mut self, from: usize) {
+        self.area_colors.icons.forget_sheets(from);
     }
 
     pub(crate) fn pick(&self, frame: &Frame<'_>) -> Option<(usize, PickRequest)> {
@@ -153,20 +170,18 @@ impl MapPass {
     }
 
     // one image per drawn map view, in the order the interface numbers them
-    pub(crate) fn record(&self, module: &mut gir::Module<'_>, frame: &Frame<'_>) -> gir::Result<Vec<gir::ValueId>> {
+    pub(crate) fn record(
+        &self, module: &mut gir::Module<'_>, frame: &Frame<'_>, sheets: &SheetCache,
+    ) -> gir::Result<Vec<gir::ValueId>> {
         let buffer = self.sprites.buffer();
         let sprites = module.import_buffer(
             &buffer,
             Access::COMPUTE_READ | Access::VERTEX_READ | Access::FRAGMENT_READ,
         );
         module.set_name(sprites, "sprites");
-        areas::record(
-            module,
-            self.pipelines.area_color,
-            sprites,
-            self.area_group_limit,
-            self.sprites.pending_area_colors(),
-        )?;
+        let area_colors = self.area_colors.import(module);
+        self.area_colors
+            .record(module, self.pipelines.area_color, area_colors, sheets);
 
         let drawn = frame
             .map_views
@@ -189,7 +204,7 @@ impl MapPass {
         let mut images = Vec::with_capacity(self.culled.len());
         for (number, ((index, view), culled)) in drawn.zip(&self.culled).enumerate() {
             let name = format!("map view {number}");
-            let visible = upload_frame(module, BufferUsage::STORAGE, &culled.indices)?;
+            let visible = upload_frame(module, BufferUsage::STORAGE, &culled.visible)?;
             module.set_name(visible, &format!("{name} visible sprite indices"));
 
             let camera = CameraPush::new(view);
@@ -205,37 +220,53 @@ impl MapPass {
                 _ => None,
             };
 
+            let extent = gir::Extent3D::new(view.rect.width, view.rect.height, 1);
+            let interaction = Interaction::new(view, picking == Some(index), elapsed);
             let scene = Scene {
                 name: &name,
-                extent: gir::Extent3D::new(view.rect.width, view.rect.height, 1),
+                extent,
                 camera,
                 sprites,
                 visible,
                 culled,
+                sheets,
+                area_colors,
                 show_areas: frame.show_areas,
                 show_area_outlines: frame.show_area_outlines,
                 draws_area_outlines: frame.show_area_outlines || view.focused_area.is_some(),
-                blur_underlays: frame.underlay_depth > 0,
                 blur_sampler: self.blur_sampler,
                 lights,
+                visibility: interaction::visibility(module, &interaction, extent, &name),
+                node_mode: interaction.node_mode,
             };
             let image = scene::record(module, &self.pipelines, &scene);
-            interaction::record(
-                module,
-                &self.pipelines,
-                &scene,
-                image,
-                &Interaction::new(view, picking == Some(index), elapsed),
-                self.pick_readback,
-            )?;
+            interaction::record(module, &self.pipelines, &scene, image, &interaction, self.pick_readback)?;
 
             if let Some(preview) = view.preview.filter(|preview| !preview.sprites.is_empty()) {
                 let uploaded = self.previews.get(number).ok_or(gir::Error::InvalidProgram)?;
                 let camera = CameraPush::shifted(view.camera, preview.offset);
-                previews::record(module, &self.pipelines, uploaded, &camera, frame, image, &name)?;
+                previews::record(
+                    module,
+                    &self.pipelines,
+                    sheets,
+                    area_colors,
+                    uploaded,
+                    camera,
+                    frame,
+                    image,
+                    &name,
+                )?;
             }
 
             images.push(image);
+        }
+
+        if self.area_colors.icons.is_pending() {
+            module.export(
+                area_colors,
+                Access::COMPUTE_READ | Access::VERTEX_READ | Access::FRAGMENT_READ,
+                Domain::GRAPHICS,
+            );
         }
 
         Ok(images)

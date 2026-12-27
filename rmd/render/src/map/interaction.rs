@@ -1,18 +1,18 @@
 use std::{num::NonZeroU32, time::Duration};
 
 use gir::{
-    Access, BlendFactor, BlendOp, BlendPreset, BufferUsage, ClearValue, ColorBlendState, ColorComponent, Domain,
-    ImageInfo, ImageUsage, PrimitiveTopology,
+    Access, BlendFactor, BlendOp, BufferUsage, ColorBlendState, ColorComponent, Domain, ImageInfo, ImageUsage,
+    PrimitiveTopology,
 };
 use prefab::PrefabInstanceId;
 
 use super::{
-    common::{SPRITE_LIST_SCENE, owner_words},
+    common::owner_words,
     guides::{GpuGuideLine, GuidePush, guide_lines},
     pipelines::Pipelines,
-    scene::{CameraPush, Scene},
+    scene::Scene,
 };
-use crate::{MapViewFrame, device::upload_frame, spec};
+use crate::{MapViewFrame, device::upload_frame, renderer::TRANSPARENT, spec};
 
 const HIGHLIGHT_STRIPE_PERIOD: f32 = 12.0;
 const HIGHLIGHT_STRIPE_SPEED: f32 = 12.0;
@@ -28,8 +28,6 @@ const HIGHLIGHT_BLEND: ColorBlendState = ColorBlendState {
     write_mask: ColorComponent::all(),
 };
 
-const NO_SPRITE: ClearValue = ClearValue::color_u32([0; 4]);
-
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct InteractionPush {
@@ -39,6 +37,7 @@ struct InteractionPush {
     stripe_offset: f32,
     focused_area_owner: [u32; 2],
     connected_count: u32,
+    viewport: [i32; 2],
 }
 
 #[repr(C)]
@@ -71,7 +70,7 @@ pub(super) struct Interaction {
     has_highlight: bool,
     highlight_tint: bool,
     delete_mode: bool,
-    node_mode: bool,
+    pub(super) node_mode: bool,
 }
 
 impl Interaction {
@@ -95,6 +94,7 @@ impl Interaction {
                 stripe_offset,
                 focused_area_owner: view.focused_area.map(owner_words).unwrap_or([0; 2]),
                 connected_count: connected_owners.len() as u32,
+                viewport: [view.rect.width as i32, view.rect.height as i32],
             },
             guide_push: GuidePush {
                 viewport: [view.rect.width as f32, view.rect.height as f32],
@@ -116,6 +116,25 @@ impl Interaction {
     }
 }
 
+pub(super) fn visibility(
+    module: &mut gir::Module<'_>, interaction: &Interaction, extent: gir::Extent3D, name: &str,
+) -> Option<gir::ValueId> {
+    if !interaction.has_highlight && interaction.guides.is_empty() && interaction.pick.is_none() {
+        return None;
+    }
+
+    let visibility = module.transient_image(&ImageInfo {
+        extent,
+        format: gir::Format::RGBA8_UNORM,
+        usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::SAMPLED,
+        name: Some(&format!("{name} visibility attachment")),
+        ..Default::default()
+    });
+    module.clear(visibility, &TRANSPARENT);
+
+    Some(visibility)
+}
+
 pub(super) fn cursor(view: &MapViewFrame<'_>) -> Option<[u32; 2]> {
     view.interaction
         .cursor
@@ -134,41 +153,10 @@ pub(super) fn record(
     module: &mut gir::Module<'_>, pipelines: &Pipelines, scene: &Scene<'_>, image: gir::ValueId,
     interaction: &Interaction, readback: gir::Buffer,
 ) -> gir::Result<()> {
-    if !interaction.has_highlight && interaction.guides.is_empty() && interaction.pick.is_none() {
+    let Some(visibility) = scene.visibility else {
         return Ok(());
-    }
-
+    };
     let name = scene.name;
-    let visibility = module.transient_image(&ImageInfo {
-        extent: scene.extent,
-        format: gir::Format::R32_UINT,
-        usage: ImageUsage::COLOR_ATTACHMENT | ImageUsage::SAMPLED,
-        name: Some(&format!("{name} visibility attachment")),
-        ..Default::default()
-    });
-    module.clear(visibility, &NO_SPRITE);
-
-    let active = scene.culled.segment(SPRITE_LIST_SCENE, true);
-    module
-        .begin_rendering(&[(visibility, Access::COLOR_RW), (scene.visible, Access::VERTEX_READ)])
-        .with_name(&format!("{name} visibility"))
-        .bind_graphics_pipeline(pipelines.visibility)
-        .set_primitive_topology(PrimitiveTopology::TRIANGLE_STRIP)
-        .broadcast_color_blend_preset(BlendPreset::OFF)
-        .bind_buffer(0, 1, scene.sprites)
-        .bind_buffer(0, 2, scene.visible)
-        .specialize(spec::SHOW_AREAS, scene.show_areas)
-        .specialize(spec::SHOW_AREA_OUTLINES, scene.show_area_outlines)
-        .specialize(spec::NODE_MODE, interaction.node_mode)
-        .push_constants(
-            0,
-            &CameraPush {
-                base: active.offset,
-                ..scene.camera
-            },
-        )
-        .draw(4, active.count)
-        .end_rendering();
 
     if interaction.has_highlight || !interaction.guides.is_empty() {
         let picked = upload_frame(module, BufferUsage::STORAGE, &interaction.picked_owners)?;
@@ -245,9 +233,12 @@ mod tests {
     use gir::{DescriptorType, DescriptorUsage};
 
     use super::*;
-    use crate::shaders::{
-        INTERACTION_FRAG, INTERACTION_FRAG_SPEC_IDS, INTERACTION_VERT, PICK_COMP, SPRITE_VISIBILITY_FRAG,
-        SPRITE_VISIBILITY_FRAG_SPEC_IDS,
+    use crate::{
+        map::fixtures::sprite_fragment_slots,
+        shaders::{
+            INTERACTION_FRAG, INTERACTION_FRAG_SPEC_IDS, INTERACTION_VERT, PICK_COMP, SPRITE_VISIBILITY_FRAG,
+            SPRITE_VISIBILITY_FRAG_SPEC_IDS,
+        },
     };
 
     #[test]
@@ -266,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn the_visibility_shader_reads_the_sprites_and_the_bindless_textures() {
+    fn the_visibility_shader_reads_the_sprites_and_a_batch_of_sheets() {
         let mut slots = SPRITE_VISIBILITY_FRAG
             .reflection
             .bindings
@@ -275,7 +266,7 @@ mod tests {
             .collect::<Vec<_>>();
         slots.sort_unstable();
 
-        assert_eq!(slots, [(0, 1), (1, 0)]);
+        assert_eq!(slots, sprite_fragment_slots());
     }
 
     #[test]

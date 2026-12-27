@@ -1,6 +1,14 @@
 use prefab::PrefabInstanceId;
 
+use super::batch::{TEXTURE_SET, TEXTURE_SLOTS};
 use crate::{Camera, IDENTITY_TRANSFORM, MapViewFrame, MapViewRect, SpriteInstance, SpriteLighting, SpriteTexture};
+
+// the sprites, then a sheet per slot
+pub(super) fn sprite_fragment_slots() -> Vec<(u32, u32)> {
+    let sheets = (0..TEXTURE_SLOTS as u32).map(|slot| (TEXTURE_SET, slot));
+
+    std::iter::once((0, 1)).chain(sheets).collect()
+}
 
 pub(super) fn sprite(z: u32) -> SpriteInstance {
     SpriteInstance {

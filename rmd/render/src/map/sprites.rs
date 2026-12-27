@@ -1,4 +1,8 @@
-use super::common::{GpuSprite, gpu_sprite_offset, gpu_sprite_range, payload_bytes};
+use super::{
+    areas::AreaIcons,
+    batch::MAX_SPRITES,
+    common::{GpuSprite, gpu_sprite_offset, gpu_sprite_range, payload_bytes},
+};
 use crate::{Frame, GpuError, MapViewFrame, SpriteInstance, UpdateRange, device::Device};
 
 const MIN_VIEW_CAPACITY: usize = 1024;
@@ -7,7 +11,6 @@ pub(super) struct SpriteStore {
     buffer: gir::Buffer,
     capacity: usize,
     views: Vec<View>,
-    pending_area_colors: Vec<UpdateRange>,
 }
 
 struct View {
@@ -39,7 +42,6 @@ impl SpriteStore {
             buffer: allocate(device, MIN_VIEW_CAPACITY, "sprites")?,
             capacity: MIN_VIEW_CAPACITY,
             views: Vec::new(),
-            pending_area_colors: Vec::new(),
         })
     }
 
@@ -51,7 +53,9 @@ impl SpriteStore {
         device.destroy_buffer(self.buffer);
     }
 
-    pub(super) fn sync(&mut self, device: &mut Device, frame: &Frame<'_>) -> Result<(), GpuError> {
+    pub(super) fn sync(
+        &mut self, device: &mut Device, frame: &Frame<'_>, icons: &mut AreaIcons,
+    ) -> Result<(), GpuError> {
         let is_aligned = self.views.len() == frame.map_views.len();
         if is_aligned
             && self
@@ -63,7 +67,7 @@ impl SpriteStore {
             return Ok(());
         }
 
-        if is_aligned && self.update(device, frame)? {
+        if is_aligned && self.update(device, frame, icons)? {
             return Ok(());
         }
 
@@ -77,6 +81,7 @@ impl SpriteStore {
             payloads.push(gpu_sprite_range(
                 view.sprite_instances,
                 UpdateRange { start: 0, end: count },
+                icons,
             )?);
 
             views.push(View {
@@ -115,24 +120,9 @@ impl SpriteStore {
             device.upload_buffer(self.buffer, &writes)?;
         }
 
-        self.pending_area_colors = views
-            .iter()
-            .map(|view| UpdateRange {
-                start: view.base as usize,
-                end: view.base as usize + view.count,
-            })
-            .collect();
         self.views = views;
 
         Ok(())
-    }
-
-    pub(super) fn pending_area_colors(&self) -> &[UpdateRange] {
-        &self.pending_area_colors
-    }
-
-    pub(super) fn settle(&mut self) {
-        self.pending_area_colors.clear();
     }
 
     pub(super) fn sheets(&self) -> impl Iterator<Item = u32> + '_ {
@@ -154,7 +144,7 @@ impl SpriteStore {
         Some((view.base, visible_range(&view.ranges, active_z, underlay_depth)))
     }
 
-    fn update(&mut self, device: &mut Device, frame: &Frame<'_>) -> Result<bool, GpuError> {
+    fn update(&mut self, device: &mut Device, frame: &Frame<'_>, icons: &mut AreaIcons) -> Result<bool, GpuError> {
         let mut plans = Vec::new();
         for (index, (uploaded, view)) in self.views.iter().zip(frame.map_views).enumerate() {
             if uploaded.revision == view.revision {
@@ -177,7 +167,7 @@ impl SpriteStore {
                     start: range.start - base,
                     end: range.end - base,
                 };
-                payloads.push((*range, gpu_sprite_range(view.sprite_instances, local)?));
+                payloads.push((*range, gpu_sprite_range(view.sprite_instances, local, icons)?));
             }
         }
 
@@ -191,13 +181,6 @@ impl SpriteStore {
         }
 
         device.upload_buffer(self.buffer, &writes)?;
-
-        self.pending_area_colors = merged_ranges(
-            self.pending_area_colors
-                .iter()
-                .copied()
-                .chain(plans.iter().flat_map(|(_, ranges)| ranges.iter().copied())),
-        );
 
         for (index, _) in &plans {
             let view = &frame.map_views[*index];
@@ -248,7 +231,9 @@ fn view_regions(counts: impl Iterator<Item = usize>) -> Result<Vec<(u32, usize)>
             .max(MIN_VIEW_CAPACITY);
         let base = u32::try_from(next).map_err(|_| GpuError::SpriteUploadTooLarge)?;
         next = next.checked_add(capacity).ok_or(GpuError::SpriteUploadTooLarge)?;
-        u32::try_from(next).map_err(|_| GpuError::SpriteUploadTooLarge)?;
+        if next > MAX_SPRITES as usize {
+            return Err(GpuError::SpriteUploadTooLarge);
+        }
 
         regions.push((base, capacity));
     }
@@ -597,8 +582,12 @@ mod tests {
     }
 
     #[test]
-    fn view_regions_reject_u32_overflow() {
+    fn view_regions_reject_more_sprites_than_a_visible_index_holds() {
         assert!(view_regions([u32::MAX as usize].into_iter()).is_err());
+
+        let half = MAX_SPRITES as usize / 2;
+        assert!(view_regions([half].into_iter()).is_ok());
+        assert!(view_regions([half, half].into_iter()).is_err());
     }
 
     #[test]

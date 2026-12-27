@@ -75,14 +75,6 @@ impl Session {
                 continue;
             }
 
-            if self
-                .texture_capacity
-                .is_some_and(|capacity| self.textures.len() >= capacity)
-            {
-                log::warn!("texture capacity reached, '{name}' and later icons stay unregistered");
-                break;
-            }
-
             let Some(path) = environment.resolve_icon(&name) else {
                 log::debug!("icon '{name}' not found");
                 continue;

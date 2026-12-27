@@ -91,7 +91,7 @@ pub enum PickResult {
     Hit(PrefabInstanceId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SpriteTexture {
     pub index: u32,
     /// Pixel-space top-left corner within the dmi
