@@ -157,7 +157,6 @@ pub enum Shortfall {
     ExtensionQueryFailed(vk::Result),
     NoSwapchain,
     MissingFeature(&'static str),
-    MissingSubgroupOps,
     NoGraphicsComputeQueue,
     NoBindlessTextures,
 }
@@ -173,7 +172,6 @@ impl std::fmt::Display for Shortfall {
             Self::ExtensionQueryFailed(e) => write!(f, "its extensions could not be listed ({e})"),
             Self::NoSwapchain => write!(f, "it cannot present to a window (no swapchain support)"),
             Self::MissingFeature(name) => write!(f, "it lacks the {name} feature"),
-            Self::MissingSubgroupOps => write!(f, "it lacks basic and ballot subgroup operations in compute shaders"),
             Self::NoGraphicsComputeQueue => write!(f, "it has no queue that supports both graphics and compute"),
             Self::NoBindlessTextures => write!(f, "it does not support bindless texture arrays"),
         }

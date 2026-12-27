@@ -128,19 +128,9 @@ impl Adapter {
 
         let is_update_after_bind = vk12.descriptor_binding_sampled_image_update_after_bind == vk::TRUE;
 
-        let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
         let mut vk12_properties = vk::PhysicalDeviceVulkan12Properties::default();
-        let mut properties2 = vk::PhysicalDeviceProperties2::default()
-            .push_next(&mut subgroup)
-            .push_next(&mut vk12_properties);
+        let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut vk12_properties);
         unsafe { instance.get_physical_device_properties2(handle, &mut properties2) };
-        if !subgroup.supported_stages.contains(vk::ShaderStageFlags::COMPUTE)
-            || !subgroup
-                .supported_operations
-                .contains(vk::SubgroupFeatureFlags::BASIC | vk::SubgroupFeatureFlags::BALLOT)
-        {
-            shortfalls.push(Shortfall::MissingSubgroupOps);
-        }
 
         let families = unsafe { instance.get_physical_device_queue_family_properties(handle) };
         let graphics_family = families
