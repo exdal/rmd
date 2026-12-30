@@ -103,6 +103,7 @@ struct ObjectTreeRow {
     id: TypeId,
     parent: Option<usize>,
     leaf: bool,
+    open: bool,
     last_sibling: bool,
 }
 
@@ -122,6 +123,7 @@ struct ObjectTreeOutput {
     find: Option<TreePath>,
     copy_path: Option<String>,
     reveal: Option<TypeId>,
+    toggled: bool,
     collapse_all: bool,
 }
 
@@ -183,6 +185,14 @@ pub(crate) struct ObjectTreePanel {
     search: String,
     filter: Option<ObjectTreeFilter>,
     filter_revision: u64,
+    rows: Vec<ObjectTreeRow>,
+    rows_key: Option<ObjectTreeRowsKey>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ObjectTreeRowsKey {
+    type_filter: ObjectTreeTypeFilter,
+    reveal: Option<TypeId>,
 }
 
 impl ObjectTreePanel {
@@ -194,6 +204,8 @@ impl ObjectTreePanel {
             search: String::new(),
             filter: None,
             filter_revision: 0,
+            rows: Vec::new(),
+            rows_key: None,
         })
     }
 
@@ -293,6 +305,7 @@ impl ObjectTreePanel {
                         ObjectTreeFilter::new(tree, atom, &self.search, settings.object_tree_search, type_filter)
                     });
                     self.filter_revision = tree_revision;
+                    self.rows_key = None;
                 }
 
                 if self.filter.as_ref().is_some_and(ObjectTreeFilter::is_empty) {
@@ -320,20 +333,28 @@ impl ObjectTreePanel {
                     .width(ui.frame_height() * 2.0)
                     .done()
                     .build(|ui| {
-                        let mut rows = Vec::new();
-                        let options = ObjectTreeRowOptions {
-                            filter: self.filter.as_ref(),
+                        let key = ObjectTreeRowsKey {
                             type_filter,
-                            expand: rebuild_filter && self.filter.is_some(),
                             reveal: self.reveal,
                         };
-                        for root in roots.iter().copied() {
-                            collect_type_rows(ui, tree, root, None, true, &mut rows, &options);
+                        if self.rows_key != Some(key) {
+                            let options = ObjectTreeRowOptions {
+                                filter: self.filter.as_ref(),
+                                type_filter,
+                                expand: rebuild_filter && self.filter.is_some(),
+                                reveal: self.reveal,
+                            };
+                            self.rows.clear();
+                            for root in roots.iter().copied() {
+                                collect_type_rows(ui, tree, root, None, true, &mut self.rows, &options);
+                            }
+                            self.rows_key = Some(key);
                         }
+
                         let reveal_row = self
                             .reveal
-                            .and_then(|target| rows.iter().position(|row| row.id == target));
-                        let mut clipper = ListClipper::new(rows.len()).begin(ui);
+                            .and_then(|target| self.rows.iter().position(|row| row.id == target));
+                        let mut clipper = ListClipper::new(self.rows.len()).begin(ui);
                         if let Some(index) = reveal_row {
                             clipper.include_item_by_index(index);
                         }
@@ -341,7 +362,7 @@ impl ObjectTreePanel {
                             draw_type_row(
                                 ui,
                                 session,
-                                &rows,
+                                &self.rows,
                                 index,
                                 settings.object_tree_line_indicators,
                                 &mut self.selected,
@@ -350,6 +371,7 @@ impl ObjectTreePanel {
                         }
                         if reveal_row.is_some() {
                             self.reveal = None;
+                            self.rows_key = Some(ObjectTreeRowsKey { reveal: None, ..key });
                         }
                     });
 
@@ -362,6 +384,10 @@ impl ObjectTreePanel {
 
                 if output.collapse_all {
                     ui.with_current_state_storage(|mut storage| storage.clear());
+                }
+
+                if output.toggled || output.collapse_all {
+                    self.rows_key = None;
                 }
             });
 
@@ -444,16 +470,16 @@ fn collect_type_rows(
     let Some(decl) = tree.get(id) else {
         return;
     };
-    let children = options.filter.map_or_else(
-        || visible_type_children(tree, id, options.type_filter),
-        |filter| filter.children(id).to_vec(),
+    let leaf = options.filter.map_or_else(
+        || !has_visible_type_children(tree, id, options.type_filter),
+        |filter| filter.children(id).is_empty(),
     );
-    let leaf = children.is_empty();
     let row = rows.len();
     rows.push(ObjectTreeRow {
         id,
         parent,
         leaf,
+        open: false,
         last_sibling,
     });
 
@@ -479,6 +505,11 @@ fn collect_type_rows(
         return;
     }
 
+    rows[row].open = true;
+    let children = options.filter.map_or_else(
+        || visible_type_children(tree, id, options.type_filter),
+        |filter| filter.children(id).to_vec(),
+    );
     let _id = ui.push_id(&node_id);
     let child_count = children.len();
     for (index, child) in children.into_iter().enumerate() {
@@ -541,6 +572,7 @@ fn draw_type_row(
             .span_avail_width(true)
             .push()
             .is_some();
+        output.toggled |= !row.leaf && opened != row.open;
         draw_type_icon(ui, session.type_thumbnail(row.id), cursor);
         if draw_line_indicators {
             let node_rect = OverlayRect {
@@ -692,12 +724,7 @@ fn sorted_children(tree: &ObjectTree, parent: TypeId) -> Vec<TypeId> {
         .filter(|id| tree.get(*id).is_some())
         .collect::<Vec<_>>();
 
-    children.sort_by(|left, right| {
-        let left = tree.get(*left).map(|decl| decl.path.to_string()).unwrap_or_default();
-        let right = tree.get(*right).map(|decl| decl.path.to_string()).unwrap_or_default();
-
-        left.cmp(&right)
-    });
+    children.sort_by_cached_key(|id| tree.get(*id).map(|decl| decl.path.to_string()).unwrap_or_default());
 
     children
 }
@@ -707,6 +734,14 @@ fn visible_type_roots(tree: &ObjectTree, root: TypeId, filter: ObjectTreeTypeFil
         ObjectTreeFilterAction::Keep => vec![root],
         ObjectTreeFilterAction::Prune => Vec::new(),
     }
+}
+
+fn has_visible_type_children(tree: &ObjectTree, parent: TypeId, filter: ObjectTreeTypeFilter) -> bool {
+    tree.get(parent).is_some_and(|decl| {
+        decl.children
+            .iter()
+            .any(|child| tree.get(*child).is_some() && filter.action(tree, *child) == ObjectTreeFilterAction::Keep)
+    })
 }
 
 fn visible_type_children(tree: &ObjectTree, parent: TypeId, filter: ObjectTreeTypeFilter) -> Vec<TypeId> {
