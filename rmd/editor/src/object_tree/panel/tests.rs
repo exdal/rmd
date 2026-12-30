@@ -5,10 +5,11 @@ use base::{
     types::{Identifier, Value, VarModifiers},
 };
 
+use dear_imgui_rs::MouseButton;
 use dmm::{Map, Size};
 use objtree::VarDecl;
 use prefab::Prefab;
-use ui::testing::CONTEXT_LOCK;
+use ui::testing::{CONTEXT_LOCK, rectangle_context};
 
 use super::{
     type_search::{MAX_CUSTOM_FILL_SEARCH_RESULTS, matching_type_paths_up_to_filtered},
@@ -339,6 +340,7 @@ fn object_tree_rows_follow_expansion_and_render_a_clipped_search() {
             id: atom,
             parent: None,
             leaf: false,
+            open: false,
             last_sibling: true
         }]
     );
@@ -406,6 +408,7 @@ fn object_tree_rows_follow_expansion_and_render_a_clipped_search() {
             id: atom,
             parent: None,
             leaf: false,
+            open: false,
             last_sibling: true
         }]
     );
@@ -427,4 +430,127 @@ fn object_tree_rows_follow_expansion_and_render_a_clipped_search() {
     state.draw(ui, &mut session, &mut settings, false, &mut true);
 
     assert!(context.render_legacy().valid());
+}
+
+struct PanelHarness {
+    context: dear_imgui_rs::Context,
+    panel: ObjectTreePanel,
+    session: Session,
+    settings: Settings,
+}
+
+impl PanelHarness {
+    fn new(paths: &[&str]) -> Self {
+        let mut harness = Self {
+            context: rectangle_context(),
+            panel: ObjectTreePanel::new().unwrap(),
+            session: Session::new(),
+            settings: Settings::default(),
+        };
+        harness.load(paths);
+        for _ in 0..3 {
+            harness.step();
+        }
+
+        harness
+    }
+
+    fn load(&mut self, paths: &[&str]) {
+        let mut tree = ObjectTree::new();
+        for path in paths {
+            tree.register(&TreePath::parse(path), Location::default());
+        }
+        self.session.state.environment = Some(std::sync::Arc::new(crate::environment::Environment::new(".", tree)));
+        self.session.texture_revision = self.session.texture_revision.wrapping_add(1);
+    }
+
+    fn step(&mut self) {
+        let ui = self.context.frame();
+        ui.set_window_pos_by_name("###object-tree", [0.0; 2]);
+        ui.set_window_size_by_name("###object-tree", [400.0, 500.0]);
+        self.panel
+            .draw(ui, &mut self.session, &mut self.settings, false, &mut true);
+        assert!(self.context.render_legacy().valid());
+    }
+
+    fn click_row(&mut self, index: usize) {
+        let ui = self.context.frame();
+        let style = ui.clone_style();
+        let row_height = ui.frame_height() + style.cell_padding()[1] * 2.0;
+        let first = ui.frame_height() * 2.0 + style.window_padding()[1] + style.item_spacing()[1];
+        let point = [100.0, first + row_height * (index as f32 + 0.5)];
+        assert!(self.context.render_legacy().valid());
+
+        for down in [false, true, false] {
+            self.context.io_mut().add_mouse_pos_event(point);
+            self.context.io_mut().add_mouse_button_event(MouseButton::Left, down);
+            self.step();
+        }
+        self.step();
+    }
+
+    fn rows(&self) -> Vec<String> {
+        let tree = self.session.tree().unwrap();
+
+        self.panel
+            .rows
+            .iter()
+            .map(|row| tree.get(row.id).unwrap().path.to_string())
+            .collect()
+    }
+}
+
+#[test]
+fn object_tree_rows_are_only_collected_again_after_a_change() {
+    let _context = CONTEXT_LOCK.lock().unwrap();
+    let mut app = PanelHarness::new(&["/atom/movable/item", "/atom/structure/thing"]);
+    let collapsed = ["/atom", "/atom/movable", "/atom/structure"];
+    assert_eq!(app.rows(), collapsed);
+
+    let rows = std::mem::take(&mut app.panel.rows);
+    app.step();
+    assert!(app.panel.rows.is_empty(), "an idle frame keeps the rows it has");
+    app.panel.rows = rows;
+
+    app.click_row(2);
+    assert_eq!(
+        app.rows(),
+        ["/atom", "/atom/movable", "/atom/structure", "/atom/structure/thing"]
+    );
+    app.click_row(2);
+    assert_eq!(app.rows(), collapsed);
+
+    app.panel.reveal = app
+        .session
+        .tree()
+        .unwrap()
+        .id_of(&TreePath::parse("/atom/movable/item"));
+    app.step();
+    assert_eq!(
+        app.rows(),
+        ["/atom", "/atom/movable", "/atom/movable/item", "/atom/structure"]
+    );
+    assert_eq!(app.panel.reveal, None);
+
+    app.settings.object_tree_filter.custom_enabled = true;
+    app.settings.object_tree_filter.custom_type_path = String::from("/atom/movable");
+    app.step();
+    assert_eq!(app.rows(), ["/atom", "/atom/structure"]);
+    app.settings.object_tree_filter.custom_enabled = false;
+
+    app.panel.search = String::from("thing");
+    app.panel.invalidate_filter();
+    app.step();
+    assert_eq!(app.rows(), ["/atom/structure/thing"]);
+    app.panel.search.clear();
+    app.panel.invalidate_filter();
+    app.step();
+    assert_eq!(
+        app.rows(),
+        ["/atom", "/atom/movable", "/atom/movable/item", "/atom/structure"]
+    );
+
+    app.load(&["/atom/effect"]);
+    app.step();
+    assert_eq!(app.rows(), ["/atom", "/atom/effect"]);
 }
