@@ -464,6 +464,95 @@ fn the_alternate_delete_drag_clears_each_tile_in_one_undo_step_with_any_bound_ke
     }
 }
 
+fn stack_atoms(app: &mut RectangleUiHarness, coords: &[Coord]) {
+    app.session.set_tool(Tool::Place);
+    for path in ["/obj/structure/table", "/obj/machinery/light"] {
+        app.session.state.choose_prefab(Prefab::new(TreePath::parse(path)));
+        for coord in coords {
+            assert!(app.session.place_at(*coord, None).is_some());
+        }
+    }
+}
+
+fn atom_count(app: &RectangleUiHarness, coord: Coord) -> usize {
+    app.session.map().unwrap().tile_at(coord).unwrap().len()
+}
+
+/// Stands in for the GPU pick, which hits the first atom left on the tile
+fn delete_if_requested(app: &mut RectangleUiHarness, coord: Coord) {
+    if app.interaction.mode.pick() == Some(PickRequest::Delete) {
+        let target = app.session.state.active_document().unwrap().instance_ids_at(coord)[0];
+        assert!(app.session.delete_instance(target));
+    }
+}
+
+#[test]
+fn a_delete_click_that_wobbles_removes_one_atom() {
+    let _guard = CONTEXT_LOCK.lock().unwrap();
+    let mut app = RectangleUiHarness::new();
+    let coord = Coord::new(5, 8, 1);
+    stack_atoms(&mut app, &[coord]);
+    app.session.set_tool(Tool::Delete);
+    let point = app.tile(5, 8);
+
+    for left in [3, 2] {
+        app.pointer(point, false);
+        for offset in [0.0, 1.0, 8.0, 14.0, -14.0, 0.0] {
+            app.pointer([point[0] + offset, point[1]], true);
+            delete_if_requested(&mut app, coord);
+        }
+        app.pointer(point, false);
+        assert_eq!(atom_count(&app, coord), left);
+    }
+
+    assert!(app.session.undo());
+    assert_eq!(atom_count(&app, coord), 3, "one undo step per click");
+}
+
+#[test]
+fn a_click_that_slips_over_a_tile_border_picks_only_on_the_pressed_tile() {
+    let _guard = CONTEXT_LOCK.lock().unwrap();
+    for (tool, request) in [
+        (Tool::Delete, PickRequest::Delete),
+        (Tool::Replace, PickRequest::Replace),
+    ] {
+        let mut app = RectangleUiHarness::new();
+        app.session.set_tool(tool);
+        let next = app.tile(6, 8);
+        let border = next[0] - 16.0;
+
+        app.pointer([border - 2.0, next[1]], false);
+        for (offset, expected) in [(-2.0, Some(request)), (2.0, None), (8.0, Some(request))] {
+            app.pointer([border + offset, next[1]], true);
+            assert_eq!(app.interaction.mode.pick(), expected, "{tool:?} at {offset}");
+        }
+    }
+}
+
+#[test]
+fn a_delete_drag_removes_an_atom_on_every_move_after_leaving_the_pressed_tile() {
+    let _guard = CONTEXT_LOCK.lock().unwrap();
+    let mut app = RectangleUiHarness::new();
+    let pressed = Coord::new(5, 8, 1);
+    let next = Coord::new(6, 8, 1);
+    stack_atoms(&mut app, &[pressed, next]);
+    app.session.set_tool(Tool::Delete);
+
+    app.pointer(app.tile(5, 8), false);
+    for (coord, offset, left) in [
+        (pressed, 0.0, [3, 4]),
+        (pressed, 8.0, [3, 4]),
+        (next, -8.0, [3, 3]),
+        (next, 0.0, [3, 2]),
+        (pressed, 0.0, [2, 2]),
+    ] {
+        let point = app.tile(coord.x, coord.y);
+        app.pointer([point[0] + offset, point[1]], true);
+        delete_if_requested(&mut app, coord);
+        assert_eq!([pressed, next].map(|coord| atom_count(&app, coord)), left);
+    }
+}
+
 #[test]
 fn move_tool_selects_on_press_and_moves_only_the_picked_atom() {
     let _guard = CONTEXT_LOCK.lock().unwrap();

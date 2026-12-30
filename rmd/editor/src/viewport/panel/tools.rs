@@ -26,6 +26,7 @@ use crate::{
 pub(super) struct Clicks {
     pub(super) is_left_clicked: bool,
     pub(super) is_left_down: bool,
+    pub(super) is_left_dragging: bool,
     pub(super) is_left_double_clicked: bool,
     pub(super) is_right_clicked: bool,
 }
@@ -35,6 +36,7 @@ impl Clicks {
         Self {
             is_left_clicked: ui.is_mouse_clicked(MouseButton::Left),
             is_left_down: ui.is_mouse_down(MouseButton::Left),
+            is_left_dragging: ui.is_mouse_dragging(MouseButton::Left),
             is_left_double_clicked: ui.is_mouse_double_clicked(MouseButton::Left),
             is_right_clicked: ui.is_mouse_clicked(MouseButton::Right),
         }
@@ -345,17 +347,21 @@ impl UiState {
         }
 
         if clicks.is_left_clicked {
-            self.pick_stroke = Some(PickStroke::new(pixel, session.z()));
+            self.pick_stroke = Some(PickStroke::new(pixel, coord));
         }
 
+        let stroke = self.pick_stroke.as_mut();
         if tool == Tool::Delete && is_alternate {
             frame.interaction.cursor = None;
-            if let Some(group) = self.pick_stroke.as_mut().and_then(|stroke| stroke.clear(coord)) {
+            if let Some(group) = stroke.and_then(|stroke| stroke.clear(coord)) {
                 session.delete_tile(coord, Some(group));
             }
-        } else if clicks.is_left_clicked
-            || (clicks.is_left_down && self.pick_stroke.as_mut().is_some_and(|stroke| stroke.move_to(pixel)))
-        {
+
+            return;
+        }
+
+        let is_dragged = clicks.is_left_dragging && stroke.is_some_and(|stroke| stroke.move_to(pixel, coord));
+        if clicks.is_left_clicked || is_dragged {
             let request = match tool {
                 Tool::Delete => PickRequest::Delete,
                 _ => PickRequest::Replace,
