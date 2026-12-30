@@ -796,7 +796,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "editor"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "arboard",
  "ast",
@@ -3336,7 +3336,7 @@ checksum = "ad8553b9b26413251cbf30e620595c7a41b3887f03da04579c0e6b0d6a06b4b2"
 
 [[package]]
 name = "render"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "ash",
  "base",
@@ -4202,7 +4202,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vm"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "ast",
  "base",
