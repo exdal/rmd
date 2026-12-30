@@ -280,11 +280,15 @@ fn tool_interaction_configures_highlights_and_pick_requests() {
 }
 
 #[test]
-fn pick_strokes_only_continue_when_the_cursor_moves() {
-    let mut stroke = PickStroke::new([10, 20], 1);
+fn pick_strokes_continue_on_every_move_after_leaving_the_pressed_tile() {
+    let pressed = Coord::new(1, 1, 1);
+    let next = Coord::new(2, 1, 1);
+    let mut stroke = PickStroke::new([10, 20], pressed);
 
-    assert!(!stroke.move_to([10, 20]));
-    assert!(stroke.move_to([11, 20]));
-    assert!(!stroke.move_to([11, 20]));
-    assert!(stroke.move_to([10, 20]));
+    assert!(!stroke.move_to([10, 20], pressed));
+    assert!(!stroke.move_to([11, 20], pressed));
+    assert!(stroke.move_to([40, 20], next));
+    assert!(!stroke.move_to([40, 20], next));
+    assert!(stroke.move_to([41, 20], next));
+    assert!(stroke.move_to([11, 20], pressed));
 }

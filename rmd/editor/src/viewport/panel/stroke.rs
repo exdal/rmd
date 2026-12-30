@@ -98,14 +98,18 @@ impl PlacementStroke {
 #[derive(Debug)]
 pub(crate) struct PickStroke {
     cursor: [u32; 2],
+    pressed: Coord,
+    has_left_pressed: bool,
     tiles: TileStroke,
 }
 
 impl PickStroke {
-    pub(super) fn new(cursor: [u32; 2], z: u32) -> Self {
+    pub(super) fn new(cursor: [u32; 2], pressed: Coord) -> Self {
         Self {
             cursor,
-            tiles: TileStroke::new(z),
+            pressed,
+            has_left_pressed: false,
+            tiles: TileStroke::new(pressed.z),
         }
     }
 
@@ -113,11 +117,12 @@ impl PickStroke {
         self.tiles.visit(coord)
     }
 
-    pub(super) fn move_to(&mut self, cursor: [u32; 2]) -> bool {
+    pub(super) fn move_to(&mut self, cursor: [u32; 2], coord: Coord) -> bool {
         let moved = self.cursor != cursor;
         self.cursor = cursor;
+        self.has_left_pressed |= coord != self.pressed;
 
-        moved
+        moved && self.has_left_pressed
     }
 }
 
